@@ -1,63 +1,54 @@
-scutclient
+scutclient-gui
 =================
 
-SCUT Dr.com(X) client written in C.
+华南理工大学 Dr.com(X) 校园网认证客户端（Linux 桌面版）。
 
-# Compiling
-## Using automake (for all distribution)
-```bash
-git clone https://github.com/scutclient/scutclient.git
-cd scutclient
-mkdir build && cd build
-cmake ..
-make
-```
+本仓库 fork 自 [scutclient/scutclient](https://github.com/scutclient/scutclient)，在原 C 命令行客户端的基础上增加了
+Qt 6 / QML 图形界面，并去掉了 OpenWrt 打包相关内容，专注于 Linux 桌面使用。
 
-## Using OpenWrt buildroot
-### Download source code
-To compile the latest stable version, you only need **openwrt/Makefile** in the source code. Buildroot will automatically download the source.
+- `src/`：C 编写的认证后端 `scutclient`（802.1X + Dr.com UDP 心跳），可单独在命令行使用。
+- `gui/`：图形前端 `scutclient-gui`，把后端作为子进程启动并解析其日志驱动界面；支持托盘、日志查看、
+  一键授予网络权限，默认把后端内嵌进单个可执行文件。详见 [gui/README.md](gui/README.md)。
 
-If you want to compile the latest git HEAD, you need to clone the entire repository and checkout to the branch/version you need.
+# 编译
 
-### Preparation
-#### Using SDK
-Download and extract the SDK you need. For example(Snapshots on ar71xx):
-```bash
-wget https://downloads.openwrt.org/snapshots/targets/ar71xx/generic/openwrt-sdk-ar71xx-generic_gcc-5.5.0_musl.Linux-x86_64.tar.xz
-tar -Jxvf openwrt-sdk-ar71xx-generic_gcc-5.5.0_musl.Linux-x86_64.tar.xz
-cd openwrt-sdk-ar71xx-generic_gcc-5.5.0_musl.Linux-x86_64
-```
-
-#### Using OpenWrt source code
-Nothing to do here.
-
-### Creating your package
-Create a directory called scutclient inside your package directory and copy openwrt/Makefile into it. (Of course this can be done using GUI file manager :D )
-```bash
-mkdir package/scutclient
-cp {SCUTCLIENT_SRC_DIR}/openwrt/Makefile package/scutclient
-```
-Then you've created a package for the latest stable version.
-
-If you want to compile other version you need to edit the **openwrt/Makefile** and change variable SRCDIR (at line 12) to your source code directory. 
-
-
-### Compiling
-#### Using SDK
-
-Execute the following command:
+依赖（Ubuntu）：`cmake`、C/C++ 编译器，GUI 另需
+`qt6-base-dev qt6-declarative-dev qt6-svg-dev` 和 `qml6-module-qtquick-{controls,layouts,dialogs,effects,shapes}`（Qt ≥ 6.5）。
 
 ```bash
-make defconfig
-make package/scutclient/compile V=s
+git clone https://github.com/fspro7967/scutclient-gui.git
+cd scutclient-gui
+
+# 命令行后端 → build/scutclient
+cmake -S . -B build && cmake --build build
+
+# 图形前端 → build-gui/scutclient-gui
+cmake -S gui -B build-gui && cmake --build build-gui -j2
+ctest --test-dir build-gui
 ```
-The compiled ipk will be placed under **bin** directory.
 
-#### Using OpenWrt source code
+发布用的单文件版本（后端内嵌）：
 
-Select **scutclient** under **Network** tab and start building your firmware.
+```bash
+cmake -S gui -B build-gui-release -DCMAKE_BUILD_TYPE=Release && cmake --build build-gui-release -j2
+```
 
-# Usage
+只需复制 `build-gui-release/scutclient-gui`，目标机需装有 Qt 6 运行库。
+
+# 使用
+
+## 图形界面
+
+```bash
+build-gui/scutclient-gui
+```
+
+在设置页填写账号、密码和网卡后点击连接。后端需要 `CAP_NET_RAW` 才能收发 802.1X 报文，缺少时点界面上的
+“授予权限”，它会通过 `pkexec` 执行一次 `setcap`，之后即可以普通用户身份运行。关闭窗口默认最小化到托盘，
+退出时会先发送 Logoff 下线。
+
+## 命令行
+
 ```bash
 scutclient --username <username> --password <password> [options...]
  -i, --iface <ifname> Interface to perform authentication.
@@ -73,20 +64,16 @@ scutclient --username <username> --password <password> [options...]
  -o, --logoff
 ```
 
-If any advice, open an issue or contact us at SCUT Router Group.
+密码也可以通过环境变量 `SCUTCLIENT_PASSWORD` 传入，这样不会出现在 `ps` 可见的命令行里：
 
-# Contact us
+```bash
+SCUTCLIENT_PASSWORD=<password> scutclient --username <username> --iface eth0
+```
 
-SCUT Router Group (Audit) on QQ : [262939451](http://jq.qq.com/?_wv=1027&k=2EzygcA)
-
-SCUT Router Group on [Sina Weibo](http://weibo.com/u/5148048459)
-
-SCUT Router Podcast on [Telegram](https://t.me/joinchat/AAAAAERy9tE0gUvyTM_GrA)
+需要 root 权限，或先执行 `sudo setcap cap_net_raw,cap_net_admin=ep build/scutclient`。
 
 # License
 
 [AGPLv3](https://www.gnu.org/licenses/agpl-3.0.html)
 
 ![](https://www.gnu.org/graphics/agplv3-155x51.png)
-
-We believe that you know what you are doing. You should get this software for free.
