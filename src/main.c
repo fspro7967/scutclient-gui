@@ -6,6 +6,7 @@
 #include "info.h"
 #include "tracelog.h"
 #include <signal.h>
+#include <sys/prctl.h>
 
 struct sigaction sa_term;
 
@@ -39,7 +40,8 @@ void PrintHelp(const char * argn) {
 		" -E, --online-hook <command> Command to be execute after EAP authentication success.\n"
 		" -Q, --offline-hook <command> Command to be execute when you are forced offline at nignt.\n"
 		" -D, --debug\n"
-		" -o, --logoff\n",
+		" -o, --logoff\n"
+		"The password can also be passed in env SCUTCLIENT_PASSWORD (not visible in ps).\n",
 		argn);
 }
 
@@ -50,6 +52,10 @@ void handle_term(int signal) {
 }
 
 int main(int argc, char *argv[]) {
+	/* 行缓冲 stdout：被 GUI 等通过管道读取时日志能实时到达 */
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	/* 读端（GUI）消失后写 stdout 只返回 EPIPE，不能让 SIGPIPE 杀掉进程而错过 Logoff */
+	signal(SIGPIPE, SIG_IGN);
 	LogWrite(ALL, INF, "scutclient built at: " __DATE__ " " __TIME__);
 	LogWrite(ALL, INF, "Authored by Scutclient Project");
 	LogWrite(ALL, INF, "Source code available at https://github.com/scutclient/scutclient");
@@ -133,6 +139,15 @@ int main(int argc, char *argv[]) {
 	if (HostName[0] == 0)
 		gethostname(HostName, sizeof(HostName));
 
+	/* 未用 --password 时从环境变量读取：/proc/<pid>/environ 仅本人可读，而命令行所有用户可见 */
+	if (!Password) {
+		char *envpw = getenv("SCUTCLIENT_PASSWORD");
+		if (envpw && envpw[0]) {
+			Password = strdup(envpw);
+			unsetenv("SCUTCLIENT_PASSWORD"); /* 不传给 hook 子进程 */
+		}
+	}
+
 	if ((client != LOGOFF) && !((UserName && Password && UserName[0] && Password[0]))) {
 		LogWrite(INIT, ERROR, "Please specify username and password!");
 		exit(-1);
@@ -148,6 +163,18 @@ int main(int argc, char *argv[]) {
 	sigfillset(&sa_term.sa_mask);
 	sigaction(SIGTERM, &sa_term, NULL);
 	sigaction(SIGINT, &sa_term, NULL);
+
+	/* 由 GUI 启动时：父进程退出则收到 SIGTERM 正常下线。
+	 * 带文件 capability 的程序 exec 后内核会清除父进程设置的 PDEATHSIG，所以必须在这里自己设置。 */
+	{
+		const char *ppid_str = getenv("SCUTCLIENT_PARENT_PID");
+		if (ppid_str && ppid_str[0]) {
+			pid_t expected = (pid_t) atoi(ppid_str);
+			prctl(PR_SET_PDEATHSIG, SIGTERM);
+			if (getppid() != expected)
+				handle_term(SIGTERM);
+		}
+	}
 
 	/* 调用子函数完成802.1X认证 */
 	while(1) {
