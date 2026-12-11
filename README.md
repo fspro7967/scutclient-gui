@@ -72,6 +72,20 @@ SCUTCLIENT_PASSWORD=<password> scutclient --username <username> --iface eth0
 
 需要 root 权限，或先执行 `sudo setcap cap_net_raw,cap_net_admin=ep build/scutclient`。
 
+# 致谢
+
+认证后端来自 [scutclient/scutclient](https://github.com/scutclient/scutclient)，由 SCUT Router Group
+开发和维护，感谢上游的[所有贡献者](https://github.com/scutclient/scutclient/graphs/contributors)。
+本仓库的 git 历史保留了上游的全部提交。
+
+上游项目的联系方式（华工路由器群）：
+
+- SCUT Router Group (Audit) on QQ : [262939451](http://jq.qq.com/?_wv=1027&k=2EzygcA)
+- SCUT Router Group on [Sina Weibo](http://weibo.com/u/5148048459)
+- SCUT Router Podcast on [Telegram](https://t.me/joinchat/AAAAAERy9tE0gUvyTM_GrA)
+
+图形界面相关的问题请在本仓库提 issue，不要打扰上游。
+
 # License
 
 [AGPLv3](https://www.gnu.org/licenses/agpl-3.0.html)
