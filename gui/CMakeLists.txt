@@ -4,7 +4,7 @@
 #   ctest --test-dir build-gui --output-on-failure
 cmake_minimum_required(VERSION 3.21)
 
-project(scutclient-gui VERSION 1.0.0 LANGUAGES C CXX)
+project(scutclient-gui VERSION 4.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
