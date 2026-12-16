@@ -13,6 +13,8 @@
 #include <QTimer>
 #include <QtQml/qqmlregistration.h>
 
+#include <functional>
+
 class QQmlEngine;
 class QJSEngine;
 class AppSettings;
@@ -111,6 +113,8 @@ public:
     void shutdown(int timeoutMs = 4000);
     // 截图用的演示状态：offline / connecting / online / reconnecting / waiting / error
     bool applyDemoState(const QString &name);
+    // 替换时钟（测试断网时段用）；默认为系统本地时间
+    void setClock(std::function<QDateTime()> clock) { m_clock = std::move(clock); }
     // 按 AppSettings 组装后端参数（不含程序路径）
     QStringList buildArguments() const;
 
@@ -145,6 +149,21 @@ private:
     void handleGenericError(const QString &message);
     void tick();
 
+    // ---- 本科生断网时段（每天 0:00–6:00）：到点断开，结束后自动重连 ----
+    enum Wait {
+        NoWait,
+        CurfewWait, // 断网时段内，后端未运行，等时段结束
+        RetryWait,  // 时段边界附近重连未成功，到 m_retryAt 再试
+    };
+    void launch();               // 启动后端；处于断网时段则改为等待
+    void resume();               // 等待结束，自动重连
+    void checkSchedule();        // 每秒检查一次
+    bool inCurfew() const;
+    void enterCurfewWait();
+    bool scheduleRetry();        // 后端意外退出时：需要稍后重试则进入 RetryWait 并返回 true
+    void enterWait(Wait kind, const QString &until, const QString &detail);
+    void setWait(Wait kind);
+
     QString resolveBackend() const;
     QString effectiveScenario() const;
     void prepareProcess(QProcess *proc, bool withPassword) const;
@@ -167,6 +186,14 @@ private:
     bool m_stopRequested = false;
     bool m_busy = false;
     bool m_processRunning = false;
+
+    std::function<QDateTime()> m_clock = [] { return QDateTime::currentDateTime(); };
+    Wait m_wait = NoWait;
+    QDateTime m_retryAt;
+    int m_retriesLeft = 0;
+    bool m_wantOnline = false;    // 用户要求保持在线（点了断开或遇到无法自动恢复的错误后为 false）
+    bool m_resuming = false;      // 当前这次启动是自动重连，且尚未成功上线
+    bool m_timeRejected = false;  // 本次运行中服务器以“当前时段不允许上网”拒绝
     QString m_lastGenericError;   // 最近一条未单独处理的 ERROR 行（进程异常退出时作为原因）
     QString m_pendingAuthError;   // 认证失败原因（中文），用于通知
 

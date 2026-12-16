@@ -81,7 +81,7 @@ Item {
                     tone: Theme.accent
                     iconName: "about"
                     title: "认证正在进行"
-                    body: "这里的修改会在下次连接时生效。"
+                    body: "除身份外，这里的修改会在下次连接时生效。"
                 }
 
                 // ---------- 账号 ----------
@@ -118,6 +118,21 @@ Item {
                             actionTip: page.showPassword ? "隐藏密码" : "显示密码"
                             onActionClicked: page.showPassword = !page.showPassword
                             onTextEdited: AppSettings.password = text
+                        }
+                    }
+                    FormRow {
+                        label: "身份"
+                        hint: AppSettings.identity === "undergraduate"
+                              ? "每天 0:00 自动断开，6:00 自动重连；修改立即生效"
+                              : "全天不断网；修改立即生效"
+                        Item { Layout.fillWidth: true }
+                        SegmentedControl {
+                            value: AppSettings.identity
+                            options: [
+                                { value: "undergraduate", text: "本科生" },
+                                { value: "graduate", text: "研究生" }
+                            ]
+                            onActivated: (v) => AppSettings.identity = v
                         }
                     }
                     FormRow {

@@ -24,6 +24,10 @@ using LogParser::EventKind;
 
 namespace {
 
+constexpr int CurfewEndHour = 6;      // 本科生断网时段为每天 0:00 到 6:00（本地时间）
+constexpr int RetryIntervalSecs = 60; // 自动重连未成功时的重试间隔
+constexpr int MaxRetries = 30;        // 连续重试次数上限，容忍时钟误差和交换机端口延迟恢复
+
 // 若文件存在且可执行，返回其绝对路径；否则返回空串
 QString executableOrEmpty(const QString &path)
 {
@@ -174,7 +178,8 @@ QString ClientController::stateText() const
 
 bool ClientController::running() const
 {
-    return m_processRunning;
+    // 断网时段内等待自动重连也算运行中：界面上应显示“断开连接”而不是“连接”
+    return m_processRunning || m_wait != NoWait;
 }
 
 bool ClientController::busy() const
@@ -409,7 +414,18 @@ void ClientController::start()
 {
     if (m_process && m_process->state() != QProcess::NotRunning)
         return; // 已在运行
+    if (m_wait == CurfewWait)
+        return; // 已在等待断网时段结束
+    m_wantOnline = true;
+    m_resuming = false;
+    m_retriesLeft = MaxRetries;
+    launch();
+}
 
+void ClientController::launch()
+{
+    setWait(NoWait);
+    m_timeRejected = false;
     refreshBackend();
     resetSession();
     clearError();
@@ -417,6 +433,7 @@ void ClientController::start()
     const QStringList problems = m_settings->validate();
     if (!problems.isEmpty()) {
         const bool account = m_settings->username().trimmed().isEmpty() || m_settings->password().isEmpty();
+        m_wantOnline = false;
         setError(account ? AuthError : OtherError, problems.join(QStringLiteral("；")));
         setDetail(QStringLiteral("请先完善设置"));
         setState(Error);
@@ -424,10 +441,16 @@ void ClientController::start()
         return;
     }
     if (!backendFound()) {
+        m_wantOnline = false;
         setError(BackendMissingError, QStringLiteral("找不到后端程序 scutclient，请在设置中指定路径"));
         setDetail(m_errorText);
         setState(Error);
         m_log->appendGui(m_errorText, LogParser::LevelError);
+        return;
+    }
+
+    if (inCurfew()) {
+        enterCurfewWait();
         return;
     }
 
@@ -457,8 +480,13 @@ void ClientController::start()
 
 void ClientController::stop()
 {
+    m_wantOnline = false;
     if (!m_process || m_process->state() == QProcess::NotRunning) {
-        // 后端没在跑：把错误/残留状态清回“未连接”
+        // 后端没在跑：取消自动重连，把错误/残留状态清回“未连接”
+        if (m_wait != NoWait)
+            m_log->appendGui(QStringLiteral("已取消自动重连"));
+        setWait(NoWait);
+        m_ticker.stop();
         clearError();
         setDetail(QString());
         setState(Offline);
@@ -476,7 +504,7 @@ void ClientController::stop()
 
 void ClientController::toggle()
 {
-    if (m_process && m_process->state() != QProcess::NotRunning)
+    if ((m_process && m_process->state() != QProcess::NotRunning) || m_wait != NoWait)
         stop();
     else
         start();
@@ -484,6 +512,8 @@ void ClientController::toggle()
 
 void ClientController::shutdown(int timeoutMs)
 {
+    m_wantOnline = false;
+    setWait(NoWait);
     if (!m_process || m_process->state() == QProcess::NotRunning)
         return;
     if (!m_stopRequested) {
@@ -500,7 +530,7 @@ void ClientController::shutdown(int timeoutMs)
 
 void ClientController::logoff()
 {
-    if (m_process && m_process->state() != QProcess::NotRunning) {
+    if ((m_process && m_process->state() != QProcess::NotRunning) || m_wait != NoWait) {
         stop(); // 运行中：SIGTERM 会让后端自己发送 Logoff
         return;
     }
@@ -647,6 +677,7 @@ void ClientController::onProcessError(QProcess::ProcessError error)
         m_process = nullptr;
     }
     m_stopRequested = false;
+    m_wantOnline = false;
     m_killTimer.stop();
     m_ticker.stop();
     if (m_processRunning) {
@@ -681,6 +712,10 @@ void ClientController::onProcessFinished(int exitCode, QProcess::ExitStatus stat
         m_stopRequested = false;
         clearError();
         m_log->appendGui(QStringLiteral("已断开连接"));
+        if (m_wantOnline) { // 不是用户要求的断开，而是到了断网时段
+            enterCurfewWait();
+            return;
+        }
         setDetail(QStringLiteral("已断开"));
         setState(Offline);
         return;
@@ -701,6 +736,14 @@ void ClientController::onProcessFinished(int exitCode, QProcess::ExitStatus stat
                          .arg(status == QProcess::CrashExit ? QStringLiteral("崩溃")
                                                             : QStringLiteral("代码 %1").arg(exitCode)),
                      m_errorText.isEmpty() ? LogParser::LevelInfo : LogParser::LevelError);
+
+    if (scheduleRetry())
+        return;
+    // 需要用户处理的错误不再自动重连；其余错误保留意图，本科生下一次断网时段结束后会再试
+    if ((m_errorKind == AuthError && !m_timeRejected) || m_errorKind == PermissionError)
+        m_wantOnline = false;
+    if (m_wantOnline)
+        m_ticker.start();
 
     if (!m_errorText.isEmpty()) {
         setDetail(m_errorText);
@@ -877,8 +920,10 @@ void ClientController::handleEvent(const LogParser::ParsedEvent &ev)
         setError(AuthError, QStringLiteral("认证失败：%1").arg(zh));
         setDetail(m_errorText);
         // 配置了允许上网时段时，“当前时段不允许上网”是预期内的，后面会跟 Waiting till，不弹失败通知
-        const bool expectedNetTime = ev.arg(0).startsWith(QLatin1String("You are not allowed to access the internet now"))
-            && !m_settings->netTime().trimmed().isEmpty();
+        // 本科生身份同理：由 scheduleRetry() 自动重试
+        m_timeRejected = ev.arg(0).startsWith(QLatin1String("You are not allowed to access the internet now"));
+        const bool expectedNetTime = m_timeRejected
+            && (!m_settings->netTime().trimmed().isEmpty() || m_settings->isUndergraduate());
         if (!expectedNetTime)
             emit notify(QStringLiteral("认证失败"), zh);
         break;
@@ -901,6 +946,9 @@ void ClientController::handleEvent(const LogParser::ParsedEvent &ev)
     case EventKind::EapSuccess:
         clearError();
         m_lastGenericError.clear();
+        m_resuming = false;
+        m_timeRejected = false;
+        m_retriesLeft = MaxRetries;
         setState(Online);
         setDetail(QStringLiteral("802.1X 认证成功，正在建立 Dr.com 会话"));
         emit notify(QStringLiteral("已连接校园网"),
@@ -1005,6 +1053,102 @@ void ClientController::tick()
                       ? QStringLiteral("%1 秒后重试（第 %2 次）").arg(m_retryCountdown).arg(m_retryCount)
                       : QStringLiteral("正在重试…"));
     }
+    checkSchedule();
+}
+
+// ---------------------------------------------------------------- 断网时段
+
+bool ClientController::inCurfew() const
+{
+    return m_settings->isUndergraduate() && m_clock().time().hour() < CurfewEndHour;
+}
+
+// 每秒对照系统时间，而不是定一个长定时器：系统休眠、校时、中途切换身份都能正确处理
+void ClientController::checkSchedule()
+{
+    if (!m_wantOnline || m_stopRequested)
+        return;
+
+    if (inCurfew()) {
+        if (m_wait == CurfewWait)
+            return;
+        if (m_process && m_process->state() != QProcess::NotRunning) {
+            m_stopRequested = true; // 退出后由 onProcessFinished 进入等待
+            m_log->appendGui(QStringLiteral("已到断网时段（0:00–%1:00），正在断开连接…").arg(CurfewEndHour));
+            setDetail(QStringLiteral("已到断网时段，正在发送下线请求…"));
+            setState(Stopping);
+            m_process->terminate();
+            m_killTimer.start(4000);
+        } else {
+            enterCurfewWait();
+        }
+        return;
+    }
+
+    if (m_wait == CurfewWait) {
+        m_log->appendGui(QStringLiteral("断网时段已结束，自动重连"));
+        m_retriesLeft = MaxRetries;
+        resume();
+    } else if (m_wait == RetryWait && m_clock() >= m_retryAt) {
+        resume();
+    }
+}
+
+void ClientController::resume()
+{
+    m_resuming = true;
+    launch();
+}
+
+void ClientController::enterCurfewWait()
+{
+    const QString until = QTime(CurfewEndHour, 0).toString(QStringLiteral("HH:mm"));
+    const QString text = QStringLiteral("本科生断网时段，将于 %1 自动重连").arg(until);
+    m_log->appendGui(text);
+    enterWait(CurfewWait, until, text);
+    emit notify(QStringLiteral("已到断网时段"), QStringLiteral("将于 %1 自动重连").arg(until));
+    // 后端只在自己等待时段时才执行 --offline-hook；这里由 GUI 等待，所以由 GUI 执行
+    const QString hook = m_settings->offlineHook();
+    if (!hook.trimmed().isEmpty()
+        && !QProcess::startDetached(QStringLiteral("/bin/sh"), { QStringLiteral("-c"), hook }))
+        m_log->appendGui(QStringLiteral("无法执行下线后命令"), LogParser::LevelError);
+}
+
+bool ClientController::scheduleRetry()
+{
+    if (!m_wantOnline || m_retriesLeft <= 0 || !m_settings->isUndergraduate())
+        return false;
+    // 服务器仍按断网时段拒绝（两边时钟有误差），或者刚恢复供网时网线/IP 还没就绪
+    const bool transient = m_errorKind == LinkError || m_errorKind == NoResponseError || m_errorKind == OtherError;
+    if (!m_timeRejected && !(m_resuming && transient))
+        return false;
+
+    --m_retriesLeft;
+    m_retryAt = m_clock().addSecs(RetryIntervalSecs);
+    const QString until = m_retryAt.toString(QStringLiteral("HH:mm"));
+    const QString text = QStringLiteral("网络尚未开放，将于 %1 再次尝试").arg(until);
+    m_log->appendGui(text);
+    enterWait(RetryWait, until, text);
+    return true;
+}
+
+void ClientController::enterWait(Wait kind, const QString &until, const QString &detail)
+{
+    clearError(); // 预期内的等待，不作为错误展示
+    setWait(kind);
+    setState(Waiting);
+    m_waitUntil = until;
+    setDetail(detail);
+    emit detailTextChanged(); // waitUntil 共用该信号
+    m_ticker.start();
+}
+
+void ClientController::setWait(Wait kind)
+{
+    const bool before = running();
+    m_wait = kind;
+    if (running() != before)
+        emit runningChanged();
 }
 
 // ---------------------------------------------------------------- 演示状态（截图）

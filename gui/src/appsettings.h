@@ -18,6 +18,8 @@ class AppSettings : public QObject
     QML_SINGLETON
 
     Q_PROPERTY(QString username READ username WRITE setUsername NOTIFY usernameChanged)
+    // 身份："undergraduate"（本科生，每天 0:00–6:00 断网）或 "graduate"（研究生，全天不断网）
+    Q_PROPERTY(QString identity READ identity WRITE setIdentity NOTIFY identityChanged)
     Q_PROPERTY(bool rememberPassword READ rememberPassword WRITE setRememberPassword NOTIFY rememberPasswordChanged)
     Q_PROPERTY(QString iface READ iface WRITE setIface NOTIFY ifaceChanged)
     Q_PROPERTY(QString dns READ dns WRITE setDns NOTIFY dnsChanged)
@@ -55,6 +57,9 @@ public:
 
     QString username() const { return m_username; }
     void setUsername(const QString &v);
+    QString identity() const { return m_identity; }
+    void setIdentity(const QString &v);
+    bool isUndergraduate() const { return m_identity == QLatin1String("undergraduate"); }
     bool rememberPassword() const { return m_rememberPassword; }
     void setRememberPassword(bool v);
     QString iface() const { return m_iface; }
@@ -104,6 +109,7 @@ public:
 
 signals:
     void usernameChanged();
+    void identityChanged();
     void rememberPasswordChanged();
     void ifaceChanged();
     void dnsChanged();
@@ -129,6 +135,7 @@ private:
 
     QSettings m_settings;
     QString m_username{};
+    QString m_identity{};
     bool m_rememberPassword{};
     QString m_iface{};
     QString m_dns{};

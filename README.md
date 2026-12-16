@@ -53,7 +53,7 @@ cmake -S gui -B build-gui-release -DCMAKE_BUILD_TYPE=Release && cmake --build bu
 build-gui/scutclient-gui
 ```
 
-在设置页填写账号、密码和网卡后点击连接。后端需要 `CAP_NET_RAW` 才能收发 802.1X 报文，缺少时点界面上的
+在设置页填写账号、密码和网卡，选择身份（本科生每天 0:00 自动断开、6:00 自动重连；研究生全天不断网）后点击连接。后端需要 `CAP_NET_RAW` 才能收发 802.1X 报文，缺少时点界面上的
 “授予权限”，它会通过 `pkexec` 执行一次 `setcap`，之后即可以普通用户身份运行。关闭窗口默认最小化到托盘，
 退出时会先发送 Logoff 下线。
 
