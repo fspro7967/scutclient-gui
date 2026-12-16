@@ -77,7 +77,16 @@ private slots:
     void scenarioNetTime();
     void standaloneLogoff();
 
+    void curfewDisconnectsAndReconnects();
+    void curfewStartWaitsAndCanBeCancelled();
+    void curfewIgnoredForGraduate();
+    void curfewSwitchIdentityWhileWaiting();
+    void curfewRetriesAfterFailedResume();
+    void curfewRetriesWhenServerStillRejects();
+    void curfewKeepsFatalErrors();
+
 private:
+    void setTime(int h, int m, int s = 0) { m_now = QDateTime(QDate(2026, 12, 16), QTime(h, m, s)); }
     void startScenario(const QString &scenario);
     QString writeScript(const QString &name, const QByteArray &body);
     int countMessages(const QString &text) const;
@@ -87,6 +96,7 @@ private:
     std::unique_ptr<AppSettings> m_settings;
     std::unique_ptr<ClientController> m_client;
     QList<int> m_states;
+    QDateTime m_now; // 控制器看到的时间
 };
 
 void TestController::initTestCase()
@@ -112,10 +122,13 @@ void TestController::init()
     m_settings->setIface(QStringLiteral("eth0"));
     m_settings->setBackendPath(QString());
     m_settings->resetAdvanced();
+    m_settings->setIdentity(QStringLiteral("graduate"));
     m_settings->setMockScenario(QStringLiteral("success"));
 
     m_client = std::make_unique<ClientController>(m_settings.get(), m_log.get());
     m_client->setBackendOverride(QStringLiteral(MOCK_SCUTCLIENT_PATH));
+    setTime(12, 0);
+    m_client->setClock([this] { return m_now; });
     m_states.clear();
     m_states << m_client->state();
     connect(m_client.get(), &ClientController::stateChanged, this,
@@ -445,6 +458,131 @@ void TestController::standaloneLogoff()
     QVERIFY(m_log->containsMessage(QStringLiteral("下线请求已发送")));
     QVERIFY(m_log->containsMessage(QStringLiteral("Logged off.")));
     QCOMPARE(m_client->state(), State::Offline);
+}
+
+// ---------------------------------------------------------------- 本科生断网时段
+
+void TestController::curfewDisconnectsAndReconnects()
+{
+    const QString marker = m_tmp.filePath(QStringLiteral("hook-ran"));
+    m_settings->setIdentity(QStringLiteral("undergraduate"));
+    m_settings->setOfflineHook(QStringLiteral("echo x >> '%1'").arg(marker));
+    setTime(23, 59, 59);
+    startScenario(QStringLiteral("success"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    QTest::qWait(1500);
+    QCOMPARE(m_client->state(), State::Online); // 0:00 之前不动
+
+    setTime(0, 0);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Waiting, 8000);
+    QVERIFY2(containsInOrder(m_states, { State::Online, State::Stopping, State::Waiting }), qPrintable(describe(m_states)));
+    QVERIFY(m_log->containsMessage(QStringLiteral("Logged off.")));
+    QCOMPARE(m_client->waitUntil(), QStringLiteral("06:00"));
+    QCOMPARE(m_client->errorKind(), 0);
+    QVERIFY(m_client->running()); // 界面上可以取消
+    QVERIFY(!m_client->busy());
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(marker), 5000);
+
+    setTime(5, 59, 59);
+    QTest::qWait(1500);
+    QCOMPARE(m_client->state(), State::Waiting);
+
+    setTime(6, 0);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    QVERIFY(m_client->waitUntil().isEmpty());
+
+    // 第二天同样生效
+    setTime(0, 0);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Waiting, 8000);
+    setTime(6, 0);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+}
+
+void TestController::curfewStartWaitsAndCanBeCancelled()
+{
+    m_settings->setIdentity(QStringLiteral("undergraduate"));
+    setTime(3, 0);
+    m_client->start();
+    QCOMPARE(m_client->state(), State::Waiting);
+    QVERIFY(!m_states.contains(State::Starting));
+
+    m_client->toggle(); // “断开连接”
+    QCOMPARE(m_client->state(), State::Offline);
+    QVERIFY(!m_client->running());
+    setTime(6, 0);
+    QTest::qWait(1500);
+    QCOMPARE(m_client->state(), State::Offline); // 用户取消后不再自动重连
+}
+
+void TestController::curfewIgnoredForGraduate()
+{
+    setTime(0, 30);
+    startScenario(QStringLiteral("success"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    QTest::qWait(1500);
+    QCOMPARE(m_client->state(), State::Online);
+}
+
+void TestController::curfewSwitchIdentityWhileWaiting()
+{
+    m_settings->setIdentity(QStringLiteral("undergraduate"));
+    setTime(3, 0);
+    m_client->start();
+    QCOMPARE(m_client->state(), State::Waiting);
+    m_settings->setIdentity(QStringLiteral("graduate"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    m_settings->setIdentity(QStringLiteral("undergraduate"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Waiting, 8000);
+}
+
+void TestController::curfewRetriesAfterFailedResume()
+{
+    m_settings->setIdentity(QStringLiteral("undergraduate"));
+    m_settings->setMockScenario(QStringLiteral("link_down"));
+    setTime(5, 0);
+    m_client->start();
+    setTime(6, 0);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->waitUntil(), QStringLiteral("06:01"), StepTimeout);
+    QCOMPARE(m_client->state(), State::Waiting);
+    QVERIFY(!m_states.contains(State::Error));
+
+    m_settings->setMockScenario(QStringLiteral("success"));
+    setTime(6, 1);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+}
+
+void TestController::curfewRetriesWhenServerStillRejects()
+{
+    // 本机时钟比服务器慢：0:00 前就被拒绝，随后进入正常的断网等待
+    const QString path = writeScript(QStringLiteral("mock_reject.sh"), R"(
+echo '[2026-12-16 23:59:30][8021X][ERROR]:[Server: Authentication failed: You are not allowed to access the internet now.]'
+echo '[2026-12-16 23:59:30][ALL  ][ERROR]:[Exit.]'
+)");
+    m_client->setBackendOverride(path);
+    QSignalSpy notifySpy(m_client.get(), &ClientController::notify);
+    m_settings->setIdentity(QStringLiteral("undergraduate"));
+    setTime(23, 58, 30);
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->waitUntil(), QStringLiteral("23:59"), 5000);
+    QCOMPARE(m_client->state(), State::Waiting);
+    QCOMPARE(notifySpy.count(), 0);
+    setTime(0, 0);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->waitUntil(), QStringLiteral("06:00"), 5000);
+}
+
+void TestController::curfewKeepsFatalErrors()
+{
+    // 密码错误不应被自动重试
+    m_settings->setIdentity(QStringLiteral("undergraduate"));
+    m_settings->setMockScenario(QStringLiteral("bad_password"));
+    setTime(5, 0);
+    m_client->start();
+    setTime(6, 0);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Error, StepTimeout);
+    QCOMPARE(m_client->errorKind(), int(ClientController::AuthError));
+    setTime(0, 0);
+    QTest::qWait(1500);
+    QCOMPARE(m_client->state(), State::Error);
 }
 
 QTEST_GUILESS_MAIN(TestController)

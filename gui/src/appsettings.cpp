@@ -10,6 +10,14 @@
 #include <QRegularExpression>
 #include <QSysInfo>
 
+namespace {
+// 只接受两种身份；未设置或无法识别时按研究生处理（不按时段断网，与旧版本行为一致）
+QString normalizedIdentity(const QString &v)
+{
+    return v == QLatin1String("undergraduate") ? v : QStringLiteral("graduate");
+}
+} // namespace
+
 AppSettings::AppSettings(QObject *parent)
     : QObject(parent)
     , m_settings(QStringLiteral("scutclient"), QStringLiteral("scutclient-gui"))
@@ -25,6 +33,7 @@ AppSettings::AppSettings(QObject *parent)
     };
 
     m_username = str("username", QString());
+    m_identity = normalizedIdentity(str("identity", QString()));
     m_rememberPassword = boolean("rememberPassword", true);
     m_password = m_rememberPassword ? str("password", QString()) : QString();
     if (!m_password.isEmpty())
@@ -87,6 +96,7 @@ void AppSettings::assign(T &member, const T &value, const char *key, Signal sign
 }
 
 void AppSettings::setUsername(const QString &v) { assign(m_username, v, "username", &AppSettings::usernameChanged); }
+void AppSettings::setIdentity(const QString &v) { assign(m_identity, normalizedIdentity(v), "identity", &AppSettings::identityChanged); }
 void AppSettings::setIface(const QString &v) { assign(m_iface, v, "iface", &AppSettings::ifaceChanged); }
 void AppSettings::setDns(const QString &v) { assign(m_dns, v, "dns", &AppSettings::dnsChanged); }
 void AppSettings::setHostname(const QString &v) { assign(m_hostname, v, "hostname", &AppSettings::hostnameChanged); }
