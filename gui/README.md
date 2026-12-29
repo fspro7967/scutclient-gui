@@ -5,7 +5,7 @@ scutclient 的 Qt 6 / QML 桌面前端（仅 Linux）。前端不改动认证协
 
 ## 构建
 
-依赖（Ubuntu）：`qt6-base-dev qt6-declarative-dev qt6-svg-dev`、`qml6-module-qtquick-{controls,layouts,dialogs,effects,shapes}`。
+依赖的 apt 安装命令见[根目录 README](../README.md#安装)（运行时依赖和编译依赖都需要）。
 
 ```bash
 cmake -S . -B build && cmake --build build                       # 后端 build/scutclient
@@ -24,7 +24,7 @@ cmake -S gui -B build-gui-release -DCMAKE_BUILD_TYPE=Release && cmake --build bu
 只需复制 `build-gui-release/scutclient-gui` 这一个文件。首次运行时后端会释放到
 `~/.local/share/scutclient/scutclient`（内容未变时不会重写，所以对它执行过的 setcap 会一直有效；
 升级 GUI 后内嵌后端变化时会重新释放，需要再点一次“授予权限”）。
-目标机仍需安装 Qt 6 运行库（libqt6quick6、qml6-module-qtquick-* 、qt6-svg-plugins 等）。
+目标机仍需安装 Qt 6 等运行时依赖，apt 命令见[根目录 README](../README.md#安装)。
 
 ## 运行
 

@@ -20,10 +20,35 @@ Qt 6 / QML 图形界面，并去掉了 OpenWrt 打包相关内容，专注于 Li
 
 产出十分完美。不计依赖库的情况下，体积也比官方客户端要小（在此再度鞭尸DrCom）
 
+# 安装
+
+从 [Releases](https://github.com/fspro7967/scutclient-gui/releases/latest) 下载 `scutclient-gui-linux-amd64`。
+发布版在 Ubuntu 26.04 上构建，需要 Qt ≥ 6.10；系统自带的 Qt 较旧时请自行[编译](#编译)。
+
+先安装运行时依赖：
+
+```bash
+sudo apt install libqt6widgets6 libqt6quickcontrols2-6 qt6-svg-plugins \
+  qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-dialogs \
+  qml6-module-qtquick-effects qml6-module-qtquick-shapes pkexec libcap2-bin
+```
+
+其中 `pkexec` 和 `libcap2-bin` 用于界面上的“授予权限”。然后在下载目录里运行：
+
+```bash
+chmod +x scutclient-gui-linux-amd64
+./scutclient-gui-linux-amd64
+```
+
 # 编译
 
-依赖（Ubuntu）：`cmake`、C/C++ 编译器，GUI 另需
-`qt6-base-dev qt6-declarative-dev qt6-svg-dev` 和 `qml6-module-qtquick-{controls,layouts,dialogs,effects,shapes}`（Qt ≥ 6.5）。
+除上面的运行时依赖外，还需要安装编译依赖（Qt ≥ 6.5）：
+
+```bash
+sudo apt install git build-essential cmake qt6-base-dev qt6-declarative-dev qt6-svg-dev
+```
+
+只编译命令行后端时，`git build-essential cmake` 就够了。
 
 ```bash
 git clone https://github.com/fspro7967/scutclient-gui.git
@@ -43,7 +68,7 @@ ctest --test-dir build-gui
 cmake -S gui -B build-gui-release -DCMAKE_BUILD_TYPE=Release && cmake --build build-gui-release -j2
 ```
 
-只需复制 `build-gui-release/scutclient-gui`，目标机需装有 Qt 6 运行库。
+只需复制 `build-gui-release/scutclient-gui`，目标机需装有[运行时依赖](#安装)，且 Qt 版本不低于编译时所用的版本。
 
 # 使用
 
