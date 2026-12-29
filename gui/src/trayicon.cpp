@@ -99,6 +99,7 @@ QColor TrayIcon::colorForState(int state)
 {
     switch (state) {
     case ClientController::Online:
+    case ClientController::Direct:
         return QColor(0x22, 0xc5, 0x5e); // 绿
     case ClientController::Starting:
     case ClientController::Connecting:

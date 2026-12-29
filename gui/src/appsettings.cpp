@@ -38,6 +38,9 @@ AppSettings::AppSettings(QObject *parent)
     m_password = m_rememberPassword ? str("password", QString()) : QString();
     if (!m_password.isEmpty())
         restrictFilePermissions(); // 修正旧版本以 0644 写下的文件
+    m_autoIface = boolean("autoIface", true);
+    m_autoProfile = boolean("autoProfile", true);
+    m_profile = str("profile", QString());
     m_iface = str("iface", QString());
     if (m_iface.isEmpty())
         m_iface = InterfaceModel::defaultInterfaceName();
@@ -97,6 +100,9 @@ void AppSettings::assign(T &member, const T &value, const char *key, Signal sign
 
 void AppSettings::setUsername(const QString &v) { assign(m_username, v, "username", &AppSettings::usernameChanged); }
 void AppSettings::setIdentity(const QString &v) { assign(m_identity, normalizedIdentity(v), "identity", &AppSettings::identityChanged); }
+void AppSettings::setAutoIface(bool v) { assign(m_autoIface, v, "autoIface", &AppSettings::autoIfaceChanged); }
+void AppSettings::setAutoProfile(bool v) { assign(m_autoProfile, v, "autoProfile", &AppSettings::autoProfileChanged); }
+void AppSettings::setProfile(const QString &v) { assign(m_profile, v, "profile", &AppSettings::profileChanged); }
 void AppSettings::setIface(const QString &v) { assign(m_iface, v, "iface", &AppSettings::ifaceChanged); }
 void AppSettings::setDns(const QString &v) { assign(m_dns, v, "dns", &AppSettings::dnsChanged); }
 void AppSettings::setHostname(const QString &v) { assign(m_hostname, v, "hostname", &AppSettings::hostnameChanged); }
@@ -188,7 +194,7 @@ QStringList AppSettings::validate() const
         problems << QStringLiteral("用户名不能为空");
     if (m_password.isEmpty())
         problems << QStringLiteral("密码不能为空");
-    if (m_iface.trimmed().isEmpty())
+    if (!m_autoIface && m_iface.trimmed().isEmpty())
         problems << QStringLiteral("请选择用于认证的网卡");
     if (!m_dns.isEmpty() && !isValidIPv4(m_dns))
         problems << QStringLiteral("DNS 不是有效的 IPv4 地址");

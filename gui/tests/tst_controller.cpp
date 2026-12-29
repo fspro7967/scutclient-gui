@@ -5,7 +5,9 @@
 #include "clientcontroller.h"
 #include "logmodel.h"
 
+#include <QDir>
 #include <QFile>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
@@ -85,10 +87,43 @@ private slots:
     void curfewRetriesWhenServerStillRejects();
     void curfewKeepsFatalErrors();
 
+    void autoIfaceSkipsUnusable();
+    void autoIfaceAllSilentStaysOnBest();
+    void autoIfaceAllUnusable();
+    void autoIfaceNoCable();
+    void autoIfaceKeepsAuthError();
+    void autoIfaceStopWhileSwitching();
+    void autoIfaceRetriesAfterCurfew();
+    void manualIfaceNeverSwitches();
+
+    void profileCampusFirst();
+    void profileAlreadyActive();
+    void profileDirectInternet();
+    void profileDialsLast();
+    void profileAllSilentRestoresOnStop();
+    void profileActivationFails();
+    void profileStopWhileActivating();
+    void profileRestoresOtherNic();
+    void profileNoDialAfterCurfew();
+    void profileDirectDropped();
+    void profileUntouchedWhenDisabled();
+
+    void connectAsksForPrivilege();
+    void connectPrivilegeDenied();
+    void connectPrivilegeCancelledByStop();
+    void autoStartNeverAsksForPrivilege();
+
 private:
     void setTime(int h, int m, int s = 0) { m_now = QDateTime(QDate(2026, 12, 16), QTime(h, m, s)); }
     void startScenario(const QString &scenario);
     QString writeScript(const QString &name, const QByteArray &body);
+    void useNics(const QStringList &names);
+    QString nicBackend();
+    QStringList triedIfaces() const;
+    void useFakePkexec(int exitCode);
+    void useFakeNetwork(const QStringList &nics, const QStringList &campus);
+    void touchFlag(const QString &name) { writeScript(QStringLiteral("net-") + name, "1"); }
+    QStringList netCommands() const;
     int countMessages(const QString &text) const;
 
     QTemporaryDir m_tmp;
@@ -96,6 +131,7 @@ private:
     std::unique_ptr<AppSettings> m_settings;
     std::unique_ptr<ClientController> m_client;
     QList<int> m_states;
+    QByteArray m_path = qgetenv("PATH");
     QDateTime m_now; // 控制器看到的时间
 };
 
@@ -120,12 +156,17 @@ void TestController::init()
     m_settings->setUsername(QStringLiteral("test"));
     m_settings->setPassword(QStringLiteral("test123"));
     m_settings->setIface(QStringLiteral("eth0"));
+    m_settings->setAutoIface(false);
+    m_settings->setAutoProfile(false); // 默认不查询也不改动本机网络
+    m_settings->setProfile(QString());
     m_settings->setBackendPath(QString());
     m_settings->resetAdvanced();
     m_settings->setIdentity(QStringLiteral("graduate"));
     m_settings->setMockScenario(QStringLiteral("success"));
 
     m_client = std::make_unique<ClientController>(m_settings.get(), m_log.get());
+    // 默认视为已有权限，测试绝不弹出真实的授权窗口
+    m_client->setPrivilegeCheck([](const QString &) { return true; });
     m_client->setBackendOverride(QStringLiteral(MOCK_SCUTCLIENT_PATH));
     setTime(12, 0);
     m_client->setClock([this] { return m_now; });
@@ -142,6 +183,7 @@ void TestController::cleanup()
     m_client.reset();
     m_settings.reset();
     m_log.reset();
+    qputenv("PATH", m_path);
 }
 
 void TestController::startScenario(const QString &scenario)
@@ -179,7 +221,7 @@ int TestController::countMessages(const QString &text) const
 
 void TestController::buildArguments()
 {
-    QStringList args = m_client->buildArguments();
+    QStringList args = m_client->buildArguments(QStringLiteral("eth0"));
     QVERIFY(args.contains(QStringLiteral("--username")));
     // 密码经环境变量传递，绝不能出现在命令行（ps 可见）
     QVERIFY(!args.contains(QStringLiteral("--password")));
@@ -193,14 +235,14 @@ void TestController::buildArguments()
     m_settings->setDebugLevel(3);
     m_settings->setNetTime(QStringLiteral("6:10"));
     m_settings->setOnlineHook(QStringLiteral("echo up"));
-    args = m_client->buildArguments();
+    args = m_client->buildArguments(QStringLiteral("eth0"));
     QVERIFY(args.contains(QStringLiteral("--debug=3")));
     QCOMPARE(args.at(args.indexOf(QStringLiteral("--net-time")) + 1), QStringLiteral("6:10"));
     QCOMPARE(args.at(args.indexOf(QStringLiteral("--online-hook")) + 1), QStringLiteral("echo up"));
 
     // 低于 INF 的级别会让状态机收不到关键日志，不传给后端
     m_settings->setDebugLevel(0);
-    for (const QString &a : m_client->buildArguments())
+    for (const QString &a : m_client->buildArguments(QStringLiteral("eth0")))
         QVERIFY(!a.startsWith(QStringLiteral("--debug")));
 }
 
@@ -583,6 +625,465 @@ void TestController::curfewKeepsFatalErrors()
     setTime(0, 0);
     QTest::qWait(1500);
     QCOMPARE(m_client->state(), State::Error);
+}
+
+// ---------------------------------------------------------------- 自动识别网卡
+
+// 模拟本机有这些已插网线的物理网卡，按给定顺序优先
+void TestController::useNics(const QStringList &names)
+{
+    QList<NicSelector::Nic> nics;
+    for (const QString &name : names) {
+        NicSelector::Nic n;
+        n.name = name;
+        n.mac = QStringLiteral("00:16:3e:00:00:01");
+        n.ipv4 = QStringLiteral("10.0.0.2");
+        n.isRunning = true;
+        nics << n;
+    }
+    m_client->setNicProbe([nics] { return nics; });
+    m_settings->setAutoIface(true);
+}
+
+// 行为由网卡名决定的假后端：nolink* 未插网线，silent* 无响应，badpw* 密码错误，其余成功。
+// 文件名含 mock，因此视为具备权限
+QString TestController::nicBackend()
+{
+    return writeScript(QStringLiteral("mock_nics.sh"), R"(
+while [ $# -gt 0 ]; do [ "$1" = --iface ] && nic=$2; shift; done
+say() { echo "[2026-12-16 12:00:00][$1][$2]:[$3]"; }
+trap 'say "ALL  " INF Exiting...; exit 0' TERM
+case $nic in
+nolink*) say "INIT " ERROR "$nic link down. Please check it."; say 8021X ERROR "Unable to initialize 802.1x socket."; exit 1;;
+esac
+say "INIT " INF "$nic link up."
+say 8021X INF "Client: Multcast Start."
+case $nic in
+silent*) say 8021X ERROR "Error! No Response"; say "ALL  " INF "Retry in 1 secs.";;
+badpw*) say 8021X INF "Received the first request."
+    say 8021X ERROR "Server: Authentication failed: Username or password invalid."; say "ALL  " ERROR Exit.; exit 0;;
+*) say 8021X INF "Received the first request."; say 8021X INF "Server: Success.";;
+esac
+while true; do sleep 0.05; done
+)");
+}
+
+QStringList TestController::triedIfaces() const
+{
+    static const QRegularExpression re(QStringLiteral("^启动后端.*--iface (\\S+)"));
+    QStringList names;
+    for (const LogModel::Entry &e : m_log->entries()) {
+        if (const auto m = re.match(e.message); m.hasMatch())
+            names << m.captured(1);
+    }
+    return names;
+}
+
+void TestController::autoIfaceSkipsUnusable()
+{
+    m_client->setBackendOverride(nicBackend());
+    useNics({ QStringLiteral("nolink0"), QStringLiteral("silent0"), QStringLiteral("good0"), QStringLiteral("good1") });
+    QSignalSpy notifySpy(m_client.get(), &ClientController::notify);
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    QCOMPARE(triedIfaces(), QStringList({ "nolink0", "silent0", "good0" }));
+    QCOMPARE(m_client->activeIface(), QStringLiteral("good0"));
+    QCOMPARE(m_settings->iface(), QStringLiteral("good0")); // 记住，下次优先
+    QCOMPARE(m_client->errorKind(), 0);
+    QVERIFY2(!m_states.contains(State::Error), qPrintable(describe(m_states)));
+    QCOMPARE(notifySpy.count(), 1); // 换网卡的过程不打扰用户，只有上线通知
+
+    // 下次连接直接用成功过的网卡
+    m_client->stop();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Offline, 8000);
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    QCOMPARE(triedIfaces().size(), 4);
+    QCOMPARE(triedIfaces().constLast(), QStringLiteral("good0"));
+}
+
+void TestController::autoIfaceAllSilentStaysOnBest()
+{
+    m_client->setBackendOverride(nicBackend());
+    useNics({ QStringLiteral("silent0"), QStringLiteral("silent1") });
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->retryCount(), 1, StepTimeout);
+    QCOMPARE(triedIfaces(), QStringList({ "silent0", "silent1", "silent0" }));
+    QCOMPARE(m_client->state(), State::Reconnecting);
+    QCOMPARE(m_client->errorKind(), int(ClientController::NoResponseError));
+    QTest::qWait(500);
+    QCOMPARE(triedIfaces().size(), 3); // 不会无限轮换
+    QCOMPARE(m_settings->iface(), QStringLiteral("eth0"));
+}
+
+void TestController::autoIfaceAllUnusable()
+{
+    m_client->setBackendOverride(nicBackend());
+    useNics({ QStringLiteral("nolink0"), QStringLiteral("nolink1") });
+    QSignalSpy notifySpy(m_client.get(), &ClientController::notify);
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Error, StepTimeout);
+    QCOMPARE(triedIfaces(), QStringList({ "nolink0", "nolink1" }));
+    QCOMPARE(m_client->errorKind(), int(ClientController::LinkError));
+    QVERIFY2(m_client->errorText().contains(QStringLiteral("nolink0")), qPrintable(m_client->errorText()));
+    QCOMPARE(notifySpy.count(), 1);
+}
+
+void TestController::autoIfaceNoCable()
+{
+    m_client->setBackendOverride(writeScript(QStringLiteral("scutclient_unused.sh"), "exit 0\n"));
+    useNics({});
+    m_client->start();
+    QCOMPARE(m_client->state(), State::Error);
+    QCOMPARE(m_client->errorKind(), int(ClientController::LinkError));
+    QVERIFY(triedIfaces().isEmpty());
+    QVERIFY(!m_client->running());
+}
+
+void TestController::autoIfaceKeepsAuthError()
+{
+    // 交换机已响应说明网卡选对了，密码错误不能再换网卡重试
+    m_client->setBackendOverride(nicBackend());
+    useNics({ QStringLiteral("badpw0"), QStringLiteral("good0") });
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Error, StepTimeout);
+    QCOMPARE(m_client->errorKind(), int(ClientController::AuthError));
+    QCOMPARE(triedIfaces(), QStringList({ "badpw0" }));
+}
+
+void TestController::autoIfaceStopWhileSwitching()
+{
+    m_client->setBackendOverride(nicBackend());
+    useNics({ QStringLiteral("silent0"), QStringLiteral("good0") });
+    // 在决定换网卡的那一刻点“断开”
+    connect(m_client.get(), &ClientController::detailTextChanged, this, [this] {
+        if (m_client->detailText().contains(QStringLiteral("正在改用")))
+            QMetaObject::invokeMethod(m_client.get(), &ClientController::stop, Qt::QueuedConnection);
+    });
+    m_client->start();
+    QTRY_VERIFY_WITH_TIMEOUT(m_states.contains(State::Stopping), StepTimeout);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Offline, 8000);
+    QTest::qWait(300);
+    QCOMPARE(triedIfaces(), QStringList({ "silent0" }));
+    QCOMPARE(m_client->state(), State::Offline);
+}
+
+void TestController::autoIfaceRetriesAfterCurfew()
+{
+    // 6:00 时网线还没恢复：稍后重新识别
+    m_client->setBackendOverride(nicBackend());
+    useNics({ QStringLiteral("nolink0") });
+    m_settings->setIdentity(QStringLiteral("undergraduate"));
+    setTime(5, 0);
+    m_client->start();
+    setTime(6, 0);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->waitUntil(), QStringLiteral("06:01"), StepTimeout);
+    useNics({ QStringLiteral("good0") });
+    setTime(6, 1);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    QCOMPARE(m_client->activeIface(), QStringLiteral("good0"));
+}
+
+void TestController::manualIfaceNeverSwitches()
+{
+    m_client->setBackendOverride(nicBackend());
+    useNics({ QStringLiteral("good0"), QStringLiteral("good1") });
+    m_settings->setAutoIface(false);
+    m_settings->setIface(QStringLiteral("silent0"));
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->retryCount(), 1, StepTimeout);
+    QCOMPARE(triedIfaces(), QStringList({ "silent0" }));
+}
+
+// ---------------------------------------------------------------- 自动切换网络配置
+
+// PATH 最前面放一个假 nmcli，配置与用户常见情形一致：宿舍静态 IP、DHCP、另一处的静态 IP、拨号。
+// campus 里的“网卡/配置”有交换机响应；标记文件 net-full / net-fail-<uuid> / net-slow / net-nopppoe / net-dropped 改变行为
+void TestController::useFakeNetwork(const QStringList &nics, const QStringList &campus)
+{
+    const QString dir = m_tmp.path();
+    for (const QString &f : QDir(dir).entryList({ QStringLiteral("net-*") }, QDir::Files))
+        QFile::remove(dir + QLatin1Char('/') + f);
+
+    QByteArray devices;
+    for (const QString &nic : nics)
+        devices += "echo GENERAL.DEVICE:" + nic.toUtf8() + "; echo GENERAL.CON-UUID:$(cat \"$D/net-cur-" + nic.toUtf8()
+            + "\" 2>/dev/null)\n"
+              "echo 'CONNECTIONS.AVAILABLE-CONNECTIONS[1]:u-ppp | 宽带拨号'\n"
+              "echo 'CONNECTIONS.AVAILABLE-CONNECTIONS[2]:u-dhcp | GeneralDHCP'\n"
+              "echo 'CONNECTIONS.AVAILABLE-CONNECTIONS[3]:u-office | Office'\n"
+              "echo 'CONNECTIONS.AVAILABLE-CONNECTIONS[4]:u-dorm | SCUT_STU_DORM'\necho\n";
+    QVERIFY(!writeScript(QStringLiteral("nmcli"), "D='" + dir.toUtf8() + R"sh('
+prof() { echo "connection.id:$2"; echo "connection.uuid:$1"; echo "connection.type:$3"; echo connection.timestamp:0
+  echo 802-3-ethernet.mac-address:; echo "ipv4.method:$4"; echo "ipv4.addresses:$5"; echo "ipv4.dns:$6"; echo; }
+case "$*" in
+*GENERAL.DEVICE*) )sh" + devices + R"sh( ;;
+*connection.id*) prof u-dhcp GeneralDHCP 802-3-ethernet auto; prof u-office Office 802-3-ethernet manual 192.168.9.9/24 8.8.8.8
+  prof u-dorm SCUT_STU_DORM 802-3-ethernet manual 10.0.0.8/23 202.38.193.33,202.112.17.33; prof u-ppp 宽带拨号 pppoe auto ;;
+*IP4-CONNECTIVITY*) [ -e "$D/net-full" ] && echo "GENERAL.IP4-CONNECTIVITY:4 (full)" || echo "GENERAL.IP4-CONNECTIVITY:3 (limited)" ;;
+*GENERAL.STATE*) [ -e "$D/net-dropped" ] || { echo GENERAL.STATE:activated; echo "IP4.ADDRESS[1]:192.168.1.7/24"; } ;;
+*"connection up"*) echo "up $6 $8" >> "$D/net-log"
+  [ "$2" != 0 ] && [ -e "$D/net-slow" ] && exec sleep 5
+  if [ -e "$D/net-fail-$6" ]; then rm -f "$D/net-cur-$8"; echo "Error: activation failed"; exit 4; fi
+  echo "$6" > "$D/net-cur-$8" ;;
+*"connection down"*) echo "down $6" >> "$D/net-log" ;;
+esac
+)sh").isEmpty());
+    qputenv("PATH", dir.toLocal8Bit() + ':' + m_path);
+
+    m_client->setBackendOverride(writeScript(QStringLiteral("scutclient_net.sh"), "D='" + dir.toUtf8() + "'\nOK=' "
+        + campus.join(QLatin1Char(' ')).toUtf8() + R"sh( '
+while [ $# -gt 0 ]; do [ "$1" = --iface ] && nic=$2; shift; done
+say() { echo "[2026-12-16 12:00:00][$1][$2]:[$3]"; }
+trap 'say "ALL  " INF Exiting...; exit 0' TERM
+say 8021X INF "Client: Multcast Start."
+case "$OK" in
+*" $nic/$(cat "$D/net-cur-$nic" 2>/dev/null) "*) say 8021X INF "Received the first request."; say 8021X INF "Server: Success." ;;
+*) say 8021X ERROR "Error! No Response"; say "ALL  " INF "Retry in 1 secs." ;;
+esac
+while true; do sleep 0.05; done
+)sh"));
+    useNics(nics);
+    m_settings->setAutoProfile(true);
+}
+
+QStringList TestController::netCommands() const
+{
+    QFile f(m_tmp.filePath(QStringLiteral("net-log")));
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    return QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+}
+
+void TestController::profileCampusFirst()
+{
+    useFakeNetwork({ QStringLiteral("nic0") }, { QStringLiteral("nic0/u-dorm") });
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    QCOMPARE(netCommands(), QStringList({ "up u-dorm nic0" }));
+    QCOMPARE(m_client->activeProfile(), QStringLiteral("SCUT_STU_DORM"));
+    QCOMPARE(m_settings->profile(), QStringLiteral("u-dorm"));
+
+    // 认证成功过的网络，断开后保留配置
+    m_client->stop();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Offline, 8000);
+    QTest::qWait(200);
+    QCOMPARE(netCommands().size(), 1);
+}
+
+void TestController::profileAlreadyActive()
+{
+    useFakeNetwork({ QStringLiteral("nic0") }, { QStringLiteral("nic0/u-dorm") });
+    QFile f(m_tmp.filePath(QStringLiteral("net-cur-nic0")));
+    QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    f.write("u-dorm");
+    f.close();
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    QVERIFY(netCommands().isEmpty()); // 不重复启用，不断开现有连接
+}
+
+void TestController::profileDirectInternet()
+{
+    // 宿舍配置没有响应，也上不了网 → DHCP 能上网 → 直接使用，不拨号
+    useFakeNetwork({ QStringLiteral("nic0") }, {});
+    connect(m_client.get(), &ClientController::activeIfaceChanged, this, [this] {
+        if (m_client->activeProfile() == QStringLiteral("GeneralDHCP"))
+            touchFlag(QStringLiteral("full"));
+    });
+    QSignalSpy runningSpy(m_client.get(), &ClientController::runningChanged);
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Direct, StepTimeout);
+    QCOMPARE(netCommands(), QStringList({ "up u-dorm nic0", "up u-dhcp nic0" }));
+    QVERIFY(m_client->running());
+    QCOMPARE(m_client->errorKind(), 0);
+    QVERIFY(m_settings->profile().isEmpty()); // 不是校园网，不影响下次排序
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->localIp(), QStringLiteral("192.168.1.7"), 5000);
+
+    m_client->toggle(); // 断开 → 恢复为原来的“未启用”
+    QCOMPARE(m_client->state(), State::Offline);
+    QVERIFY(!m_client->running());
+    QTRY_COMPARE_WITH_TIMEOUT(netCommands().constLast(), QStringLiteral("down u-dhcp"), 5000);
+}
+
+void TestController::profileDialsLast()
+{
+    useFakeNetwork({ QStringLiteral("nic0") }, {});
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Direct, StepTimeout);
+    // Office 的静态 IP 与校园网无关，不会被启用
+    QCOMPARE(netCommands(), QStringList({ "up u-dorm nic0", "up u-dhcp nic0", "up u-ppp nic0" }));
+    QVERIFY(m_client->detailText().contains(QStringLiteral("拨号联网")));
+}
+
+void TestController::profileAllSilentRestoresOnStop()
+{
+    useFakeNetwork({ QStringLiteral("nic0") }, {});
+    touchFlag(QStringLiteral("fail-u-ppp"));
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->retryCount(), 1, StepTimeout);
+    QCOMPARE(m_client->errorKind(), int(ClientController::NoResponseError));
+    QCOMPARE(netCommands(), QStringList({ "up u-dorm nic0", "up u-dhcp nic0", "up u-ppp nic0", "up u-dorm nic0" }));
+    m_client->stop();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Offline, 8000);
+    QTRY_COMPARE_WITH_TIMEOUT(netCommands().constLast(), QStringLiteral("down u-dorm"), 5000);
+}
+
+void TestController::profileActivationFails()
+{
+    useFakeNetwork({ QStringLiteral("nic0") }, { QStringLiteral("nic0/u-dorm") });
+    for (const char *u : { "fail-u-dorm", "fail-u-dhcp", "fail-u-ppp" })
+        touchFlag(QString::fromLatin1(u));
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Error, StepTimeout);
+    QCOMPARE(m_client->errorKind(), int(ClientController::LinkError));
+    QVERIFY2(m_client->errorText().contains(QStringLiteral("SCUT_STU_DORM")), qPrintable(m_client->errorText()));
+    QVERIFY(!m_client->running());
+    QVERIFY(triedIfaces().isEmpty());
+}
+
+void TestController::profileStopWhileActivating()
+{
+    useFakeNetwork({ QStringLiteral("nic0") }, { QStringLiteral("nic0/u-dorm") });
+    touchFlag(QStringLiteral("slow"));
+    m_client->start();
+    QCOMPARE(m_client->state(), State::Connecting);
+    QVERIFY(m_client->running());
+    QVERIFY(!m_client->busy()); // 界面上可以取消
+    QTRY_COMPARE_WITH_TIMEOUT(netCommands().size(), 1, 5000);
+    m_client->toggle();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Offline, 3000);
+    QVERIFY(!m_client->running());
+    QTRY_COMPARE_WITH_TIMEOUT(netCommands().constLast(), QStringLiteral("down u-dorm"), 5000);
+    QVERIFY(triedIfaces().isEmpty());
+}
+
+void TestController::profileRestoresOtherNic()
+{
+    // 正确的是第二块网卡：第一块网卡上原来的配置要恢复
+    useFakeNetwork({ QStringLiteral("nic0"), QStringLiteral("nic1") }, { QStringLiteral("nic1/u-dorm") });
+    QFile f(m_tmp.filePath(QStringLiteral("net-cur-nic0")));
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("u-dhcp");
+    f.close();
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    QCOMPARE(m_client->activeIface(), QStringLiteral("nic1"));
+    QTRY_COMPARE_WITH_TIMEOUT(netCommands(), QStringList({ "up u-dorm nic0", "up u-dorm nic1", "up u-dhcp nic0" }), 5000);
+}
+
+void TestController::profileNoDialAfterCurfew()
+{
+    useFakeNetwork({ QStringLiteral("nic0") }, {});
+    touchFlag(QStringLiteral("full"));
+    m_settings->setIdentity(QStringLiteral("undergraduate"));
+    setTime(5, 0);
+    m_client->start();
+    QCOMPARE(m_client->state(), State::Waiting);
+    setTime(6, 0);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->retryCount(), 1, StepTimeout);
+    QVERIFY(!m_states.contains(State::Direct));
+    QVERIFY2(!netCommands().contains(QStringLiteral("up u-ppp nic0")), qPrintable(netCommands().join(QLatin1Char(','))));
+}
+
+void TestController::profileDirectDropped()
+{
+    useFakeNetwork({ QStringLiteral("nic0") }, {});
+    touchFlag(QStringLiteral("full"));
+    touchFlag(QStringLiteral("dropped"));
+    m_client->start();
+    QTRY_VERIFY_WITH_TIMEOUT(m_states.contains(State::Direct), StepTimeout);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Error, 5000);
+    QVERIFY(m_client->errorText().contains(QStringLiteral("已断开")));
+    QVERIFY(!m_client->running());
+}
+
+void TestController::profileUntouchedWhenDisabled()
+{
+    useFakeNetwork({ QStringLiteral("nic0") }, {});
+    m_settings->setAutoProfile(false);
+    touchFlag(QStringLiteral("full"));
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->retryCount(), 1, StepTimeout);
+    QVERIFY(netCommands().isEmpty());
+    QVERIFY(!m_states.contains(State::Direct));
+}
+
+// ---------------------------------------------------------------- 点击连接时授权
+
+// PATH 最前面放一个假 pkexec：记录调用，创建 granted 标记，以指定代码退出
+void TestController::useFakePkexec(int exitCode)
+{
+    const QString marker = m_tmp.filePath(QStringLiteral("granted"));
+    QFile::remove(marker);
+    QVERIFY(!writeScript(QStringLiteral("pkexec"),
+                         QStringLiteral("sleep 0.3\n[ %1 = 0 ] && touch '%2'\nexit %1\n")
+                             .arg(exitCode).arg(marker).toUtf8()).isEmpty());
+    qputenv("PATH", m_tmp.path().toLocal8Bit() + ':' + m_path);
+    m_client->setPrivilegeCheck([marker](const QString &) { return QFile::exists(marker); });
+    m_client->setBackendOverride(writeScript(QStringLiteral("scutclient_fake.sh"), R"(
+echo '[2026-12-16 12:00:00][8021X][INF]:[Server: Success.]'
+trap 'exit 0' TERM
+while true; do sleep 0.05; done
+)"));
+}
+
+void TestController::connectAsksForPrivilege()
+{
+    useFakePkexec(0);
+    QVERIFY(!m_client->hasPrivilege());
+    m_client->start();
+    QVERIFY(m_client->authorizing());
+    QVERIFY(m_client->busy());
+    m_client->start(); // 重复点击不会再弹一次
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout); // 授权后自动继续
+    QVERIFY(m_client->hasPrivilege());
+    QVERIFY(!m_client->authorizing());
+    QCOMPARE(countMessages(QStringLiteral("请求管理员授权")), 1);
+    QVERIFY2(!m_states.contains(State::Error), qPrintable(describe(m_states)));
+
+    // 已有权限后不再询问
+    m_client->stop();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Offline, 8000);
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    QCOMPARE(countMessages(QStringLiteral("请求管理员授权")), 1);
+}
+
+void TestController::connectPrivilegeDenied()
+{
+    useFakePkexec(126);
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Error, 5000);
+    QCOMPARE(m_client->errorKind(), int(ClientController::PermissionError));
+    QVERIFY(!m_client->authorizing());
+    QVERIFY(!m_client->busy());
+    QVERIFY(triedIfaces().isEmpty());
+
+    m_client->start(); // 再点一次会重新询问
+    QVERIFY(m_client->authorizing());
+    QTRY_COMPARE_WITH_TIMEOUT(countMessages(QStringLiteral("授权已取消")), 2, 5000);
+}
+
+void TestController::connectPrivilegeCancelledByStop()
+{
+    useFakePkexec(0);
+    m_client->start();
+    m_client->stop();
+    QCOMPARE(m_client->state(), State::Offline);
+    QTRY_VERIFY_WITH_TIMEOUT(m_client->hasPrivilege(), 5000);
+    QTest::qWait(200);
+    QCOMPARE(m_client->state(), State::Offline); // 授权完成也不再自动连接
+    QVERIFY(triedIfaces().isEmpty());
+}
+
+void TestController::autoStartNeverAsksForPrivilege()
+{
+    useFakePkexec(0);
+    m_client->autoStart();
+    QVERIFY(!m_client->authorizing());
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    QCOMPARE(countMessages(QStringLiteral("请求管理员授权")), 0);
 }
 
 QTEST_GUILESS_MAIN(TestController)

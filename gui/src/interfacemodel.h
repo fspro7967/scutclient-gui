@@ -2,6 +2,9 @@
 // 本机网卡列表（QML 单例 InterfaceModel），排除回环接口。
 #pragma once
 
+#include "netprofile.h"
+#include "nicselector.h"
+
 #include <QAbstractListModel>
 #include <QList>
 #include <QtQml/qqmlregistration.h>
@@ -62,6 +65,12 @@ public:
     static QList<Iface> scan();
     // 默认认证网卡：第一个非回环、非无线、非虚拟的以太网口（优先已连接的），找不到返回 "eth0"
     static QString defaultInterfaceName();
+    // 采集自动识别所需的特征（DNS、路由等）。会短暂运行 resolvectl/nmcli，只在发起连接时调用
+    static QList<NicSelector::Nic> probe(const QString &udpServer);
+    // 这些网卡上可用的 NetworkManager 配置；未使用 NetworkManager 时为空
+    static NetProfile::Snapshot probeProfiles(const QStringList &ifaces);
+    // 能否经由该网卡访问互联网。最多阻塞约 1.5 秒
+    static bool hasInternet(const QString &iface);
 
 signals:
     void countChanged();

@@ -4,6 +4,8 @@
 #pragma once
 
 #include "logparser.h"
+#include "netprofile.h"
+#include "nicselector.h"
 
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -27,7 +29,8 @@ class ClientController : public QObject
     QML_SINGLETON
 
 public:
-    enum State { Offline, Starting, Connecting, Authenticating, Online, Reconnecting, Waiting, Stopping, Error };
+    enum State { Offline, Starting, Connecting, Authenticating, Online, Reconnecting, Waiting, Stopping, Error,
+                 Direct /* 当前网络无需校园网认证，已直接联网 */ };
     Q_ENUM(State)
 
     enum ErrorKind {
@@ -49,6 +52,12 @@ private:
     Q_PROPERTY(int errorKind READ errorKind NOTIFY errorTextChanged)
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    // 正在等待管理员授权，通过后自动继续连接
+    Q_PROPERTY(bool authorizing READ authorizing NOTIFY authorizingChanged)
+    // 当前（或最近一次）认证使用的网卡
+    Q_PROPERTY(QString activeIface READ activeIface NOTIFY activeIfaceChanged)
+    // 正在使用的系统网络配置名称；未切换或未使用 NetworkManager 时为空
+    Q_PROPERTY(QString activeProfile READ activeProfile NOTIFY activeIfaceChanged)
     Q_PROPERTY(int onlineSeconds READ onlineSeconds NOTIFY onlineSecondsChanged)
     Q_PROPERTY(int heartbeatCount READ heartbeatCount NOTIFY heartbeatCountChanged)
     Q_PROPERTY(QDateTime lastHeartbeat READ lastHeartbeat NOTIFY heartbeatCountChanged)
@@ -80,6 +89,9 @@ public:
     int errorKind() const { return m_errorKind; }
     bool running() const;
     bool busy() const;
+    bool authorizing() const { return m_connectAfterGrant; }
+    QString activeIface() const { return m_activeIface; }
+    QString activeProfile() const { return m_activeProfile; }
     int onlineSeconds() const { return m_onlineSeconds; }
     int heartbeatCount() const { return m_heartbeatCount; }
     QDateTime lastHeartbeat() const { return m_lastHeartbeat; }
@@ -96,6 +108,7 @@ public:
     bool backendIsMock() const;
     bool hasPrivilege() const { return m_hasPrivilege; }
 
+    // 用户点击“连接”：缺少网络权限时先弹出管理员授权，通过后自动继续
     Q_INVOKABLE void start();
     Q_INVOKABLE void stop();
     Q_INVOKABLE void toggle();
@@ -115,8 +128,13 @@ public:
     bool applyDemoState(const QString &name);
     // 替换时钟（测试断网时段用）；默认为系统本地时间
     void setClock(std::function<QDateTime()> clock) { m_clock = std::move(clock); }
+    // 替换网卡特征采集与权限检测（测试用）；默认读取本机状态
+    void setNicProbe(std::function<QList<NicSelector::Nic>()> probe) { m_nicProbe = std::move(probe); }
+    void setPrivilegeCheck(std::function<bool(const QString &)> check);
+    // 程序启动时的自动连接：无人值守，不弹出授权窗口
+    void autoStart();
     // 按 AppSettings 组装后端参数（不含程序路径）
-    QStringList buildArguments() const;
+    QStringList buildArguments(const QString &iface) const;
 
 signals:
     void stateChanged();
@@ -124,6 +142,8 @@ signals:
     void errorTextChanged();
     void runningChanged();
     void busyChanged();
+    void authorizingChanged();
+    void activeIfaceChanged();
     void onlineSecondsChanged();
     void heartbeatCountChanged();
     void retryCountChanged();
@@ -138,6 +158,8 @@ private:
     void clearError() { setError(NoError, QString()); }
     void resetSession();
     void updateBusy();
+    void updateRunning();
+    void setActive(const QString &iface, const QString &profile);
 
     void onReadyRead(QProcess::ProcessChannel channel);
     void onProcessStarted();
@@ -155,7 +177,10 @@ private:
         CurfewWait, // 断网时段内，后端未运行，等时段结束
         RetryWait,  // 时段边界附近重连未成功，到 m_retryAt 再试
     };
+    void begin(bool interactive);
+    bool preflight();            // 清理上次状态并检查设置与后端；有问题则进入 Error 并返回 false
     void launch();               // 启动后端；处于断网时段则改为等待
+    void settleError();          // 运行失败后的收尾：安排重试，或进入 Error
     void resume();               // 等待结束，自动重连
     void checkSchedule();        // 每秒检查一次
     bool inCurfew() const;
@@ -163,6 +188,25 @@ private:
     bool scheduleRetry();        // 后端意外退出时：需要稍后重试则进入 RetryWait 并返回 true
     void enterWait(Wait kind, const QString &until, const QString &detail);
     void setWait(Wait kind);
+
+    // ---- 自动识别：按可能性依次尝试“网卡 + 网络配置”，直到有交换机响应或能直接上网 ----
+    QList<NicSelector::Candidate> rankNics() const;
+    NicSelector::Hints hints() const;
+    QList<NetProfile::Attempt> planAttempts();
+    void beginAttempt(qsizetype index);
+    void activateProfile(const NetProfile::Attempt &attempt); // 异步启用网络配置，完成后继续
+    void onProfileActivated(bool ok, const QString &message);
+    void startBackend(const QString &iface);
+    void handleNoResponse();                  // 当前尝试没有交换机响应
+    qsizetype takeNext(bool noResponse);      // 当前尝试不成功时的下一个；-1 表示不换
+    void attemptUnusable();                   // 当前尝试无法使用（m_errorText 为原因）
+    void enterDirect();
+    void pollDirect();                        // 直接联网时定期确认配置仍然启用
+    void confirmNetwork();                    // 已确定正确的网络：其余网卡恢复原状
+    void restoreNetwork(const QString &exceptIface = {}); // 把切换过的网卡恢复为原来的配置
+
+    void finishGrant(const QString &problem); // problem 为空表示授权成功
+    void setConnectAfterGrant(bool v);
 
     QString resolveBackend() const;
     QString effectiveScenario() const;
@@ -174,6 +218,9 @@ private:
     QPointer<QProcess> m_process;
     QPointer<QProcess> m_logoffProcess;
     QPointer<QProcess> m_grantProcess;
+    QPointer<QProcess> m_netProcess;  // nmcli connection up
+    QPointer<QProcess> m_pollProcess;
+    QTimer m_directTimer;
     QByteArray m_stdoutBuf;
     QByteArray m_stderrBuf;
     QTimer m_ticker;          // 每秒：在线时长、重试倒计时
@@ -186,8 +233,26 @@ private:
     bool m_stopRequested = false;
     bool m_busy = false;
     bool m_processRunning = false;
+    bool m_lastRunning = false;
 
     std::function<QDateTime()> m_clock = [] { return QDateTime::currentDateTime(); };
+    std::function<QList<NicSelector::Nic>()> m_nicProbe;
+    std::function<bool(const QString &)> m_privilegeCheck;
+
+    QString m_activeIface;
+    QString m_activeProfile;
+    QList<NetProfile::Attempt> m_attempts; // 本次要依次尝试的组合
+    qsizetype m_attempt = 0;         // 当前尝试
+    bool m_probing = false;          // 尚未确定正确的网络
+    QList<qsizetype> m_silent;       // 可用但没有交换机响应的尝试
+    QString m_firstLinkError;        // 首选网络的失败原因，全部失败时展示
+    enum After { AfterNothing, AfterNext, AfterDirect };
+    After m_after = AfterNothing;    // 当前后端正在退出，退出后要做的事
+    qsizetype m_nextAttempt = -1;
+    QHash<QString, QString> m_liveProfile;     // 网卡 → 当前启用的配置 UUID
+    QHash<QString, QString> m_originalProfile; // 切换过的网卡 → 原来的配置 UUID（可能为空）
+    bool m_connectAfterGrant = false;
+
     Wait m_wait = NoWait;
     QDateTime m_retryAt;
     int m_retriesLeft = 0;

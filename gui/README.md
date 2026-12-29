@@ -23,7 +23,7 @@ cmake -S gui -B build-gui-release -DCMAKE_BUILD_TYPE=Release && cmake --build bu
 
 只需复制 `build-gui-release/scutclient-gui` 这一个文件。首次运行时后端会释放到
 `~/.local/share/scutclient/scutclient`（内容未变时不会重写，所以对它执行过的 setcap 会一直有效；
-升级 GUI 后内嵌后端变化时会重新释放，需要再点一次“授予权限”）。
+升级 GUI 后内嵌后端变化时会重新释放，下次点击“连接”时会再请求一次授权）。
 目标机仍需安装 Qt 6 等运行时依赖，apt 命令见[根目录 README](../README.md#安装)。
 
 ## 运行
@@ -32,12 +32,41 @@ cmake -S gui -B build-gui-release -DCMAKE_BUILD_TYPE=Release && cmake --build bu
 build-gui/scutclient-gui
 ```
 
-后端需要 `CAP_NET_RAW` 才能收发 802.1X 报文。界面会检测；缺少时点“授予权限”，
-它会通过 `pkexec` 执行 `setcap cap_net_raw,cap_net_admin=ep <后端路径>`，之后可以普通用户身份运行。
+后端需要 `CAP_NET_RAW` 才能收发 802.1X 报文。缺少时，点击“连接”会通过 `pkexec` 弹出授权窗口，
+执行 `setcap cap_net_raw,cap_net_admin=ep <后端路径>`，成功后自动继续连接，之后可以普通用户身份运行。
+“启动时自动连接”不会弹出授权窗口，缺少权限时只在界面上提示。
 
 后端查找顺序：设置里的“后端程序” → `$SCUTCLIENT_BIN` → 程序同目录的 `scutclient` → 内嵌后端 → `../build/scutclient` → `PATH` → 源码树 `build/scutclient`。
 
 关闭窗口默认最小化到托盘；退出程序时会先让后端发送 Logoff。
+
+## 自动识别网卡
+
+设置 → 网络 → 自动识别网卡（默认打开）。每次连接时重新扫描，只考虑已插网线的以太网口，排除无线、手机 USB 共享网络，
+以及容器、虚拟机和 VPN 创建的网卡，其余按以下特征打分（规则见 `src/nicselector.cpp`）：
+
+- 物理网卡优先于网桥等虚拟网卡；
+- 有有效的 IPv4 地址，且与设置里的 DNS / 认证服务器同属一个 /16；
+- 网卡上配置的 DNS 与设置里的一致，或在同一网段（通过 `resolvectl` 或 `nmcli` 读取）；
+- 系统会经由它访问认证服务器、上次成功使用过、名称以 `en` / `eth` 开头。
+
+然后从高到低依次尝试：网卡不可用或没有交换机响应就换下一块；一旦收到交换机响应便不再更换，因此密码错误等不会引起反复尝试。
+全部没有响应时，停留在最可能的那块上按退避间隔重试。识别结果和理由会写入日志。识别不准时关闭此项手动选择即可。
+
+## 自动切换网络配置
+
+设置 → 网络 → 自动切换网络配置（默认打开，需要 NetworkManager）。连接时把上面选出的网卡与系统里已保存的有线、拨号配置组合起来排序
+（规则见 `src/netprofile.cpp`），通过 `nmcli connection up` 依次启用并尝试认证：
+
+1. **有校园网特征的配置**：DNS 或静态 IP 与设置里的 DNS / 认证服务器同网段、名称含 SCUT / 宿舍 / dorm 等、上次认证成功。
+   看不出与校园网有关的静态 IP 配置不会被自动启用，以免造成地址冲突。
+2. **DHCP 配置**：每块网卡只试一个。没有 802.1X 响应但能访问互联网时直接使用，状态显示为“已联网”，不再认证。
+3. **拨号（PPPoE）配置**：以上都不行时才依次拨号，账号密码由 NetworkManager 保管。
+
+程序只启用已有的配置，不会新建或修改它们。没有找到可用网络、中途取消，或在“已联网”状态下点“断开连接”时，会恢复连接前的配置；
+校园网认证成功后断开则保留当前配置。断网时段后的自动重连不会改用拨号。
+
+能否访问互联网先看 NetworkManager 的检测结果，不通过时再绑定该网卡与公共 DNS（223.5.5.5、119.29.29.29）尝试建立一次 TCP 连接，不发送数据。
 
 ## 身份与断网时段
 
@@ -62,7 +91,7 @@ build-gui/scutclient-gui
 gui/tools/sim-env.sh --scenario success -- build-gui/scutclient-gui
 ```
 
-在 GUI 设置里把网卡设为 `scut0`、认证服务器设为 `10.9.0.1`、账号 `test` / `test123`（与 `--username/--password` 一致），
+在 GUI 设置里把认证服务器设为 `10.9.0.1`、账号 `test` / `test123`（与 `--username/--password` 一致），
 后端程序选 `build/scutclient`。命名空间内以映射的 uid 0 运行，因此不需要 setcap。
 
 离屏截图（调试界面用）：

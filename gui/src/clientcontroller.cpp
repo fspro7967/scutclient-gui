@@ -3,6 +3,7 @@
 
 #include "appsettings.h"
 #include "capability.h"
+#include "interfacemodel.h"
 #include "logmodel.h"
 
 #include <QCoreApplication>
@@ -12,13 +13,16 @@
 #include <QSaveFile>
 #include <QJSEngine>
 #include <QProcessEnvironment>
+#include <QRegularExpression>
 #include <QQmlEngine>
 #include <QStandardPaths>
 #include <QStringDecoder>
 
+#include <algorithm>
 #include <csignal>
 #include <sys/prctl.h>
 #include <unistd.h>
+#include <utility>
 
 using LogParser::EventKind;
 
@@ -26,6 +30,7 @@ namespace {
 
 constexpr int CurfewEndHour = 6;      // 本科生断网时段为每天 0:00 到 6:00（本地时间）
 constexpr int RetryIntervalSecs = 60; // 自动重连未成功时的重试间隔
+constexpr int DirectPollMs = 10000;    // 直接联网时检查配置是否仍启用的间隔
 constexpr int MaxRetries = 30;        // 连续重试次数上限，容忍时钟误差和交换机端口延迟恢复
 
 // 若文件存在且可执行，返回其绝对路径；否则返回空串
@@ -113,8 +118,14 @@ ClientController::ClientController(AppSettings *settings, LogModel *log, QObject
     if (!s_instance)
         s_instance = this;
 
+    m_nicProbe = [this] { return InterfaceModel::probe(m_settings->udpServer()); };
+    m_privilegeCheck = &Capability::canUseRawSocket;
+
     m_ticker.setInterval(1000);
     connect(&m_ticker, &QTimer::timeout, this, &ClientController::tick);
+
+    m_directTimer.setInterval(DirectPollMs);
+    connect(&m_directTimer, &QTimer::timeout, this, &ClientController::pollDirect);
 
     m_killTimer.setSingleShot(true);
     connect(&m_killTimer, &QTimer::timeout, this, [this] {
@@ -131,7 +142,8 @@ ClientController::ClientController(AppSettings *settings, LogModel *log, QObject
 ClientController::~ClientController()
 {
     // 析构时不再驱动状态机，只确保后端被终止（尽量让它发送 Logoff）
-    for (QProcess *p : { m_process.data(), m_logoffProcess.data(), m_grantProcess.data() }) {
+    for (QProcess *p : { m_process.data(), m_logoffProcess.data(), m_grantProcess.data(),
+                          m_netProcess.data(), m_pollProcess.data() }) {
         if (!p)
             continue;
         p->disconnect(this);
@@ -167,6 +179,7 @@ QString ClientController::stateTextFor(State s)
     case Waiting:        return QStringLiteral("等待时段");
     case Stopping:       return QStringLiteral("正在断开");
     case Error:          return QStringLiteral("出错");
+    case Direct:         return QStringLiteral("已联网");
     }
     return {};
 }
@@ -178,8 +191,8 @@ QString ClientController::stateText() const
 
 bool ClientController::running() const
 {
-    // 断网时段内等待自动重连也算运行中：界面上应显示“断开连接”而不是“连接”
-    return m_processRunning || m_wait != NoWait;
+    // 断网时段内等待自动重连、正在切换网络配置也算运行中：界面上应显示“断开连接”而不是“连接”
+    return m_processRunning || m_wait != NoWait || m_netProcess || m_state == Direct;
 }
 
 bool ClientController::busy() const
@@ -216,10 +229,10 @@ void ClientController::setState(State s)
     const State old = m_state;
     m_state = s;
 
-    if (s == Online) {
+    if (s == Online || s == Direct) {
         m_onlineClock.start();
         m_onlineOffsetSecs = 0;
-    } else if (old == Online && m_onlineSeconds != 0) {
+    } else if ((old == Online || old == Direct) && m_onlineSeconds != 0) {
         m_onlineSeconds = 0;
         emit onlineSecondsChanged();
     }
@@ -230,8 +243,30 @@ void ClientController::setState(State s)
         emit detailTextChanged();
     }
 
+    if (s != Direct)
+        m_directTimer.stop();
+
     emit stateChanged();
     updateBusy();
+    updateRunning();
+}
+
+void ClientController::updateRunning()
+{
+    const bool r = running();
+    if (r == m_lastRunning)
+        return;
+    m_lastRunning = r;
+    emit runningChanged();
+}
+
+void ClientController::setActive(const QString &iface, const QString &profile)
+{
+    if (iface == m_activeIface && profile == m_activeProfile)
+        return;
+    m_activeIface = iface;
+    m_activeProfile = profile;
+    emit activeIfaceChanged();
 }
 
 void ClientController::setDetail(const QString &text)
@@ -351,7 +386,7 @@ void ClientController::refreshBackend()
     const QString path = resolveBackend();
     const bool isMock = !path.isEmpty()
         && QFileInfo(path).fileName().contains(QLatin1String("mock"), Qt::CaseInsensitive);
-    const bool priv = !path.isEmpty() && (isMock || Capability::canUseRawSocket(path));
+    const bool priv = !path.isEmpty() && (isMock || m_privilegeCheck(path));
     if (path == m_backendPath && priv == m_hasPrivilege)
         return;
     m_backendPath = path;
@@ -359,7 +394,13 @@ void ClientController::refreshBackend()
     emit backendChanged();
 }
 
-QStringList ClientController::buildArguments() const
+void ClientController::setPrivilegeCheck(std::function<bool(const QString &)> check)
+{
+    m_privilegeCheck = std::move(check);
+    refreshBackend();
+}
+
+QStringList ClientController::buildArguments(const QString &iface) const
 {
     const AppSettings *s = m_settings;
     QStringList args;
@@ -370,7 +411,7 @@ QStringList ClientController::buildArguments() const
     };
     // 密码不放在命令行（所有用户可通过 ps 看到），由 prepareProcess 经环境变量 SCUTCLIENT_PASSWORD 传递
     args << QStringLiteral("--username") << s->username().trimmed();
-    add("--iface", s->iface());
+    add("--iface", iface);
     add("--dns", s->dns());
     add("--hostname", s->hostname());
     add("--udp-server", s->udpServer());
@@ -412,20 +453,42 @@ void ClientController::prepareProcess(QProcess *proc, bool withPassword) const
 
 void ClientController::start()
 {
+    begin(true);
+}
+
+void ClientController::autoStart()
+{
+    begin(false);
+}
+
+void ClientController::begin(bool interactive)
+{
     if (m_process && m_process->state() != QProcess::NotRunning)
         return; // 已在运行
-    if (m_wait == CurfewWait)
-        return; // 已在等待断网时段结束
+    if (m_wait == CurfewWait || m_connectAfterGrant || m_netProcess || m_state == Direct)
+        return; // 已在等待断网时段结束、等待授权、切换网络，或已直接联网
     m_wantOnline = true;
     m_resuming = false;
     m_retriesLeft = MaxRetries;
+    if (!preflight())
+        return;
+    // 在进入断网等待之前就授权：到点自动重连时用户多半不在电脑前
+    if (interactive && !m_hasPrivilege) {
+        setConnectAfterGrant(true);
+        setDetail(QStringLiteral("首次连接需要授予网络权限，请在弹出的窗口中输入管理员密码"));
+        setState(Starting);
+        grantPrivilege();
+        return;
+    }
     launch();
 }
 
-void ClientController::launch()
+bool ClientController::preflight()
 {
     setWait(NoWait);
     m_timeRejected = false;
+    m_probing = false;
+    m_after = AfterNothing;
     refreshBackend();
     resetSession();
     clearError();
@@ -438,7 +501,7 @@ void ClientController::launch()
         setDetail(QStringLiteral("请先完善设置"));
         setState(Error);
         m_log->appendGui(QStringLiteral("无法连接：%1").arg(m_errorText), LogParser::LevelError);
-        return;
+        return false;
     }
     if (!backendFound()) {
         m_wantOnline = false;
@@ -446,15 +509,318 @@ void ClientController::launch()
         setDetail(m_errorText);
         setState(Error);
         m_log->appendGui(m_errorText, LogParser::LevelError);
-        return;
+        return false;
     }
+    return true;
+}
 
+void ClientController::launch()
+{
+    if (!preflight())
+        return;
     if (inCurfew()) {
         enterCurfewWait();
         return;
     }
 
-    const QStringList args = buildArguments();
+    m_attempts = planAttempts();
+    m_silent.clear();
+    m_firstLinkError.clear();
+    m_probing = true;
+    if (m_attempts.isEmpty()) {
+        m_probing = false;
+        setError(LinkError, QStringLiteral("没有找到已插网线的有线网卡"));
+        m_log->appendGui(m_errorText, LogParser::LevelError);
+        settleError();
+        return;
+    }
+    beginAttempt(0);
+}
+
+NicSelector::Hints ClientController::hints() const
+{
+    return { m_settings->dns().trimmed(), m_settings->udpServer().trimmed(), m_settings->iface().trimmed(),
+             m_settings->profile() };
+}
+
+QList<NicSelector::Candidate> ClientController::rankNics() const
+{
+    if (!m_settings->autoIface())
+        return { { m_settings->iface().trimmed(), 0, { QStringLiteral("手动选择") } } };
+    auto nics = NicSelector::rank(m_nicProbe(), hints());
+    // 模拟后端不碰真实网卡，没插网线也要能演示
+    if (nics.isEmpty() && backendIsMock())
+        nics << NicSelector::Candidate{ m_settings->iface().trimmed(), 0, {} };
+    return nics;
+}
+
+QList<NetProfile::Attempt> ClientController::planAttempts()
+{
+    const auto nics = rankNics();
+    NetProfile::Snapshot snapshot;
+    // 模拟后端绝不改动真实网络
+    if (m_settings->autoProfile() && !backendIsMock() && !nics.isEmpty()) {
+        QStringList names;
+        for (const NicSelector::Candidate &c : nics)
+            names << c.name;
+        snapshot = InterfaceModel::probeProfiles(names);
+    }
+    m_liveProfile.clear();
+    for (auto it = snapshot.devices.cbegin(); it != snapshot.devices.cend(); ++it)
+        m_liveProfile.insert(it.key(), it->activeUuid);
+
+    const auto attempts = NetProfile::plan(nics, snapshot, hints());
+    int n = 0;
+    for (const NetProfile::Attempt &a : attempts)
+        m_log->appendGui(QStringLiteral("自动识别 %1：网卡 %2%3（%4 分：%5）")
+                             .arg(++n)
+                             .arg(a.iface, a.kind == NetProfile::Keep ? QString()
+                                                                      : QStringLiteral("，网络配置“%1”").arg(a.name))
+                             .arg(a.score)
+                             .arg(a.reasons.join(QStringLiteral("、"))));
+    return attempts;
+}
+
+void ClientController::beginAttempt(qsizetype index)
+{
+    m_attempt = index;
+    const NetProfile::Attempt &a = m_attempts.at(index);
+    resetSession();
+    clearError();
+    setActive(a.iface, a.name);
+    if (a.kind == NetProfile::Keep || m_liveProfile.value(a.iface) == a.uuid) {
+        if (a.kind == NetProfile::Pppoe)
+            enterDirect(); // 已经拨通
+        else
+            startBackend(a.iface);
+        return;
+    }
+    activateProfile(a);
+}
+
+void ClientController::activateProfile(const NetProfile::Attempt &a)
+{
+    if (!m_originalProfile.contains(a.iface))
+        m_originalProfile.insert(a.iface, m_liveProfile.value(a.iface));
+    m_liveProfile.insert(a.iface, a.uuid);
+
+    auto *proc = new QProcess(this);
+    m_netProcess = proc;
+    m_stopRequested = false;
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    connect(proc, &QProcess::finished, this, [this, proc](int code, QProcess::ExitStatus status) {
+        const QString out = decode(proc->readAll()).trimmed();
+        proc->deleteLater();
+        m_netProcess = nullptr;
+        onProfileActivated(status == QProcess::NormalExit && code == 0, out);
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError e) {
+        if (e != QProcess::FailedToStart)
+            return;
+        const QString reason = proc->errorString();
+        proc->deleteLater();
+        m_netProcess = nullptr;
+        onProfileActivated(false, reason);
+    });
+
+    const bool dial = a.kind == NetProfile::Pppoe;
+    m_log->appendGui(QStringLiteral("在网卡 %1 上启用网络配置“%2”").arg(a.iface, a.name));
+    setDetail(dial ? QStringLiteral("正在通过“%1”拨号…").arg(a.name)
+                   : QStringLiteral("正在启用网络配置“%1”（%2）…").arg(a.name, a.iface));
+    // 没有认证响应的端口上 DHCP 和拨号都会一直等待，限制等待时间
+    const QString wait = a.kind == NetProfile::Static ? QStringLiteral("10") : QStringLiteral("20");
+    proc->start(QStringLiteral("nmcli"),
+                { QStringLiteral("-w"), wait, QStringLiteral("connection"), QStringLiteral("up"),
+                  QStringLiteral("uuid"), a.uuid, QStringLiteral("ifname"), a.iface },
+                QIODevice::ReadOnly);
+    setState(Connecting); // 不用 Starting：启用网络可能较慢，期间要允许点“断开连接”
+    updateRunning();
+}
+
+void ClientController::onProfileActivated(bool ok, const QString &message)
+{
+    updateRunning();
+    const NetProfile::Attempt a = m_attempts.at(m_attempt);
+    if (m_stopRequested) {
+        m_stopRequested = false;
+        m_killTimer.stop();
+        restoreNetwork();
+        m_log->appendGui(QStringLiteral("已断开连接"));
+        setDetail(QStringLiteral("已断开"));
+        setState(Offline);
+        return;
+    }
+    if (ok) {
+        if (a.kind == NetProfile::Pppoe)
+            enterDirect();
+        else
+            startBackend(a.iface);
+        return;
+    }
+    setError(LinkError, QStringLiteral("网络配置“%1”启用失败").arg(a.name));
+    m_log->appendGui(QStringLiteral("%1：%2").arg(m_errorText, message), LogParser::LevelError);
+    attemptUnusable();
+}
+
+qsizetype ClientController::takeNext(bool noResponse)
+{
+    if (!m_probing)
+        return -1;
+    if (noResponse)
+        m_silent << m_attempt;
+    // 断网时段后的自动重连：校园网可能只是还没恢复，不要因此改去拨号
+    const qsizetype next = m_attempt + 1;
+    if (next < m_attempts.size() && !(m_resuming && m_attempts.at(next).kind == NetProfile::Pppoe))
+        return next;
+    // 全部试过：留在最可能的那个可用网络上，由后端按退避间隔继续重试
+    m_probing = false;
+    const qsizetype best = m_silent.value(0, -1);
+    return best == m_attempt ? -1 : best;
+}
+
+void ClientController::handleNoResponse()
+{
+    const NetProfile::Attempt &a = m_attempts.at(m_attempt);
+    // 没有 802.1X 但已经能上网：普通网络，直接使用
+    if (m_probing && !m_resuming && m_settings->autoProfile() && !backendIsMock()
+        && InterfaceModel::hasInternet(a.iface)) {
+        m_after = AfterDirect;
+    } else if (const qsizetype next = takeNext(true); next >= 0) {
+        const NetProfile::Attempt &n = m_attempts.at(next);
+        const auto label = [](const NetProfile::Attempt &x) {
+            return x.name.isEmpty() ? x.iface : QStringLiteral("%1（%2）").arg(x.iface, x.name);
+        };
+        m_log->appendGui(QStringLiteral("%1 上没有交换机响应，改用 %2").arg(label(a), label(n)));
+        setDetail(QStringLiteral("%1 没有响应，正在改用 %2…").arg(label(a), label(n)));
+        m_after = AfterNext;
+        m_nextAttempt = next;
+    } else {
+        setError(NoResponseError, QStringLiteral("交换机无响应：未收到 802.1X 认证请求，请检查网线与网卡"));
+        setState(Reconnecting);
+        setDetail(QStringLiteral("交换机无响应"));
+        return;
+    }
+    m_process->terminate(); // 退出后由 onProcessFinished 继续
+    m_killTimer.start(4000);
+}
+
+void ClientController::attemptUnusable()
+{
+    if (m_firstLinkError.isEmpty())
+        m_firstLinkError = m_errorText;
+    if (const qsizetype next = takeNext(false); next >= 0) {
+        beginAttempt(next);
+        return;
+    }
+    setError(LinkError, m_firstLinkError);
+    settleError();
+}
+
+void ClientController::enterDirect()
+{
+    const NetProfile::Attempt &a = m_attempts.at(m_attempt);
+    m_probing = false;
+    m_wantOnline = false; // 与校园网认证和断网时段无关
+    restoreNetwork(a.iface);
+    clearError();
+    const QString via = a.name.isEmpty() ? a.iface : QStringLiteral("“%1”").arg(a.name);
+    const QString text = a.kind == NetProfile::Pppoe
+        ? QStringLiteral("已通过%1拨号联网").arg(via)
+        : QStringLiteral("已通过%1联网，当前网络无需校园网认证").arg(via);
+    m_log->appendGui(text);
+    setState(Direct);
+    setDetail(text);
+    m_ticker.start();
+    emit notify(QStringLiteral("已联网"), text);
+    if (!a.uuid.isEmpty()) {
+        m_directTimer.start();
+        pollDirect();
+    }
+}
+
+void ClientController::pollDirect()
+{
+    if (m_pollProcess || m_state != Direct)
+        return;
+    const NetProfile::Attempt a = m_attempts.at(m_attempt);
+    auto *proc = new QProcess(this);
+    m_pollProcess = proc;
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart) {
+            proc->deleteLater();
+            m_pollProcess = nullptr;
+        }
+    });
+    connect(proc, &QProcess::finished, this, [this, proc, a](int code, QProcess::ExitStatus status) {
+        const QString out = decode(proc->readAllStandardOutput());
+        proc->deleteLater();
+        m_pollProcess = nullptr;
+        if (m_state != Direct || status != QProcess::NormalExit)
+            return;
+        if (code == 0 && out.contains(QLatin1String("GENERAL.STATE:activated"))) {
+            static const QRegularExpression ipRe(QStringLiteral("IP4\\.ADDRESS\\[1\\]:([0-9.]+)"));
+            const QString ip = ipRe.match(out).captured(1);
+            if (ip != m_localIp) {
+                m_localIp = ip;
+                emit infoChanged();
+            }
+            return;
+        }
+        m_originalProfile.clear(); // 用户或系统改动了网络，不再恢复
+        setError(LinkError, QStringLiteral("网络配置“%1”已断开").arg(a.name));
+        m_log->appendGui(m_errorText, LogParser::LevelError);
+        m_ticker.stop();
+        settleError();
+    });
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+    proc->setProcessEnvironment(env);
+    proc->start(QStringLiteral("nmcli"),
+                { QStringLiteral("-t"), QStringLiteral("-f"), QStringLiteral("GENERAL.STATE,IP4.ADDRESS"),
+                  QStringLiteral("connection"), QStringLiteral("show"), a.uuid },
+                QIODevice::ReadOnly);
+}
+
+void ClientController::confirmNetwork()
+{
+    m_probing = false;
+    restoreNetwork(m_activeIface);
+    m_originalProfile.clear();
+}
+
+void ClientController::restoreNetwork(const QString &exceptIface)
+{
+    for (auto it = m_originalProfile.begin(); it != m_originalProfile.end();) {
+        const QString iface = it.key();
+        const QString original = it.value();
+        if (iface == exceptIface) {
+            ++it;
+            continue;
+        }
+        const QString current = m_liveProfile.value(iface);
+        it = m_originalProfile.erase(it);
+        if (current == original)
+            continue;
+        QStringList args = { QStringLiteral("-w"), QStringLiteral("0"), QStringLiteral("connection") };
+        if (original.isEmpty()) // 原来没有启用任何配置
+            args << QStringLiteral("down") << QStringLiteral("uuid") << current;
+        else
+            args << QStringLiteral("up") << QStringLiteral("uuid") << original << QStringLiteral("ifname") << iface;
+        m_liveProfile.insert(iface, original);
+        m_log->appendGui(QStringLiteral("恢复网卡 %1 原来的网络配置").arg(iface));
+        QProcess restore;
+        restore.setProgram(QStringLiteral("nmcli"));
+        restore.setArguments(args);
+        restore.setStandardOutputFile(QProcess::nullDevice());
+        restore.setStandardErrorFile(QProcess::nullDevice());
+        if (!restore.startDetached())
+            m_log->appendGui(QStringLiteral("无法运行 nmcli 恢复网络配置"), LogParser::LevelError);
+    }
+}
+
+void ClientController::startBackend(const QString &iface)
+{
+    const QStringList args = buildArguments(iface);
     auto *proc = new QProcess(this);
     m_process = proc;
     m_stopRequested = false;
@@ -473,7 +839,7 @@ void ClientController::launch()
                                               : QString(),
                               m_backendPath, shown.join(QLatin1Char(' '))));
 
-    setDetail(QStringLiteral("正在启动后端…"));
+    setDetail(QStringLiteral("正在通过网卡 %1 连接…").arg(iface));
     setState(Starting);
     proc->start(m_backendPath, args, QIODevice::ReadOnly);
 }
@@ -481,10 +847,24 @@ void ClientController::launch()
 void ClientController::stop()
 {
     m_wantOnline = false;
+    setConnectAfterGrant(false);
+    if (m_netProcess) { // 正在切换网络配置：结束后由 onProfileActivated 恢复原状
+        if (!m_stopRequested) {
+            m_stopRequested = true;
+            m_log->appendGui(QStringLiteral("正在断开连接…"));
+            setDetail(QStringLiteral("正在取消…"));
+            setState(Stopping);
+            m_netProcess->terminate();
+        }
+        return;
+    }
+    if (m_state == Direct)
+        m_log->appendGui(QStringLiteral("已断开连接"));
     if (!m_process || m_process->state() == QProcess::NotRunning) {
         // 后端没在跑：取消自动重连，把错误/残留状态清回“未连接”
         if (m_wait != NoWait)
             m_log->appendGui(QStringLiteral("已取消自动重连"));
+        restoreNetwork();
         setWait(NoWait);
         m_ticker.stop();
         clearError();
@@ -504,7 +884,7 @@ void ClientController::stop()
 
 void ClientController::toggle()
 {
-    if ((m_process && m_process->state() != QProcess::NotRunning) || m_wait != NoWait)
+    if ((m_process && m_process->state() != QProcess::NotRunning) || running())
         stop();
     else
         start();
@@ -513,7 +893,20 @@ void ClientController::toggle()
 void ClientController::shutdown(int timeoutMs)
 {
     m_wantOnline = false;
+    setConnectAfterGrant(false);
     setWait(NoWait);
+    if (m_state == Direct)
+        m_originalProfile.clear(); // 网络由系统管理，退出程序不断网
+    if (m_netProcess) {
+        QProcess *proc = m_netProcess;
+        m_netProcess = nullptr;
+        proc->disconnect(this);
+        proc->terminate();
+        proc->waitForFinished(1000);
+        restoreNetwork();
+        setState(Offline);
+        return;
+    }
     if (!m_process || m_process->state() == QProcess::NotRunning)
         return;
     if (!m_stopRequested) {
@@ -530,7 +923,7 @@ void ClientController::shutdown(int timeoutMs)
 
 void ClientController::logoff()
 {
-    if ((m_process && m_process->state() != QProcess::NotRunning) || m_wait != NoWait) {
+    if ((m_process && m_process->state() != QProcess::NotRunning) || running()) {
         stop(); // 运行中：SIGTERM 会让后端自己发送 Logoff
         return;
     }
@@ -541,6 +934,15 @@ void ClientController::logoff()
         setError(BackendMissingError, QStringLiteral("找不到后端程序 scutclient，请在设置中指定路径"));
         m_log->appendGui(m_errorText, LogParser::LevelError);
         return;
+    }
+
+    // 优先用上次成功上线的网卡，它没插网线时才重新识别
+    QString iface = m_settings->iface().trimmed();
+    if (m_settings->autoIface()) {
+        const auto nics = rankNics();
+        if (!nics.isEmpty()
+            && std::none_of(nics.begin(), nics.end(), [&](const auto &c) { return c.name == iface; }))
+            iface = nics.constFirst().name;
     }
 
     auto *proc = new QProcess(this);
@@ -569,9 +971,9 @@ void ClientController::logoff()
         m_logoffProcess = nullptr;
         updateBusy();
     });
-    m_log->appendGui(QStringLiteral("发送下线请求（网卡 %1）").arg(m_settings->iface()));
+    m_log->appendGui(QStringLiteral("发送下线请求（网卡 %1）").arg(iface));
     proc->start(m_backendPath,
-                { QStringLiteral("--iface"), m_settings->iface().trimmed(), QStringLiteral("--logoff") },
+                { QStringLiteral("--iface"), iface, QStringLiteral("--logoff") },
                 QIODevice::ReadOnly);
     updateBusy();
 }
@@ -580,7 +982,7 @@ void ClientController::grantPrivilege()
 {
     refreshBackend();
     if (!backendFound()) {
-        m_log->appendGui(QStringLiteral("找不到后端程序，无法授予权限"), LogParser::LevelError);
+        finishGrant(QStringLiteral("找不到后端程序，无法授予权限"));
         return;
     }
     if (backendIsMock()) {
@@ -588,14 +990,13 @@ void ClientController::grantPrivilege()
         return;
     }
     if (m_grantProcess)
-        return;
+        return; // 授权窗口已打开
 
     // 解析符号链接，确保授权的就是将要运行的那个文件，且看起来确实是 scutclient
     const QString target = QFileInfo(m_backendPath).canonicalFilePath();
     if (target.isEmpty() || !QFileInfo(target).fileName().startsWith(QLatin1String("scutclient"))) {
-        m_log->appendGui(QStringLiteral("拒绝授权：%1 不是 scutclient 程序（文件名须以 scutclient 开头）")
-                             .arg(target.isEmpty() ? m_backendPath : target),
-                         LogParser::LevelError);
+        finishGrant(QStringLiteral("拒绝授权：%1 不是 scutclient 程序（文件名须以 scutclient 开头）")
+                        .arg(target.isEmpty() ? m_backendPath : target));
         return;
     }
     QString quoted = target;
@@ -606,10 +1007,8 @@ void ClientController::grantPrivilege()
                                QStringLiteral("/usr/bin"), QStringLiteral("/bin") };
     QString setcap = QStandardPaths::findExecutable(QStringLiteral("setcap"), sbin);
     if (pkexec.isEmpty() || setcap.isEmpty()) {
-        m_log->appendGui(QStringLiteral("未找到 %1，请在终端手动执行：sudo %2")
-                             .arg(pkexec.isEmpty() ? QStringLiteral("pkexec") : QStringLiteral("setcap"),
-                                  setcapCmd),
-                         LogParser::LevelError);
+        finishGrant(QStringLiteral("未找到 %1，请在终端手动执行：sudo %2")
+                        .arg(pkexec.isEmpty() ? QStringLiteral("pkexec") : QStringLiteral("setcap"), setcapCmd));
         return;
     }
 
@@ -624,43 +1023,68 @@ void ClientController::grantPrivilege()
         m_grantProcess = nullptr;
         refreshBackend();
 
-        if (status == QProcess::NormalExit && code == 0 && m_hasPrivilege) {
-            m_log->appendGui(QStringLiteral("已为后端授予 cap_net_raw/cap_net_admin 权限：%1").arg(m_backendPath));
-            if (m_errorKind == PermissionError) {
-                clearError();
-                if (!running())
-                    setState(Offline);
-            }
-        } else if (code == 126 || code == 127) {
-            m_log->appendGui(QStringLiteral("授权已取消或认证失败"), LogParser::LevelError);
-        } else if (code == 0) {
-            m_log->appendGui(QStringLiteral("setcap 已执行，但后端仍不具备 cap_net_raw（文件系统可能不支持扩展属性或挂载为 nosuid）。"
-                                            "可尝试将后端复制到 /usr/local/bin 后再授权"),
-                             LogParser::LevelError);
-        } else {
-            m_log->appendGui(QStringLiteral("授予权限失败（代码 %1），可在终端手动执行：sudo %2").arg(code).arg(setcapCmd),
-                             LogParser::LevelError);
-        }
+        if (status == QProcess::NormalExit && code == 0 && m_hasPrivilege)
+            finishGrant(QString());
+        else if (code == 126 || code == 127)
+            finishGrant(QStringLiteral("授权已取消或认证失败"));
+        else if (status == QProcess::NormalExit && code == 0)
+            finishGrant(QStringLiteral("setcap 已执行，但后端仍不具备 cap_net_raw（文件系统可能不支持扩展属性或挂载为 nosuid）。"
+                                       "可尝试将后端复制到 /usr/local/bin 后再授权"));
+        else
+            finishGrant(QStringLiteral("授予权限失败（代码 %1），可在终端手动执行：sudo %2").arg(code).arg(setcapCmd));
     });
     connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError e) {
         if (e != QProcess::FailedToStart)
             return;
-        m_log->appendGui(QStringLiteral("无法运行 pkexec：%1").arg(proc->errorString()), LogParser::LevelError);
+        const QString reason = proc->errorString();
         proc->deleteLater();
         m_grantProcess = nullptr;
+        finishGrant(QStringLiteral("无法运行 pkexec：%1").arg(reason));
     });
     m_log->appendGui(QStringLiteral("请求管理员授权：%1").arg(setcapCmd));
     proc->start(pkexec, { setcap, QStringLiteral("cap_net_raw,cap_net_admin=ep"), target });
+}
+
+void ClientController::setConnectAfterGrant(bool v)
+{
+    if (m_connectAfterGrant == v)
+        return;
+    m_connectAfterGrant = v;
+    emit authorizingChanged();
+}
+
+void ClientController::finishGrant(const QString &problem)
+{
+    const bool connectNext = m_connectAfterGrant;
+    setConnectAfterGrant(false);
+
+    if (!problem.isEmpty()) {
+        m_log->appendGui(problem, LogParser::LevelError);
+        if (connectNext) {
+            m_wantOnline = false;
+            setError(PermissionError, problem);
+            setDetail(QStringLiteral("没有网络权限，无法连接"));
+            setState(Error);
+        }
+        return;
+    }
+
+    m_log->appendGui(QStringLiteral("已为后端授予 cap_net_raw/cap_net_admin 权限：%1").arg(m_backendPath));
+    if (connectNext) {
+        launch();
+    } else if (m_errorKind == PermissionError) {
+        clearError();
+        if (!running())
+            setState(Offline);
+    }
 }
 
 // ---------------------------------------------------------------- 进程事件
 
 void ClientController::onProcessStarted()
 {
-    if (!m_processRunning) {
-        m_processRunning = true;
-        emit runningChanged();
-    }
+    m_processRunning = true;
+    updateRunning();
     m_ticker.start();
 }
 
@@ -680,10 +1104,8 @@ void ClientController::onProcessError(QProcess::ProcessError error)
     m_wantOnline = false;
     m_killTimer.stop();
     m_ticker.stop();
-    if (m_processRunning) {
-        m_processRunning = false;
-        emit runningChanged();
-    }
+    m_processRunning = false;
+    updateRunning();
     setState(Error);
 }
 
@@ -703,11 +1125,10 @@ void ClientController::onProcessFinished(int exitCode, QProcess::ExitStatus stat
         m_process->deleteLater();
         m_process = nullptr;
     }
-    if (m_processRunning) {
-        m_processRunning = false;
-        emit runningChanged();
-    }
+    m_processRunning = false;
+    updateRunning();
 
+    const After after = std::exchange(m_after, AfterNothing);
     if (m_stopRequested) {
         m_stopRequested = false;
         clearError();
@@ -716,8 +1137,18 @@ void ClientController::onProcessFinished(int exitCode, QProcess::ExitStatus stat
             enterCurfewWait();
             return;
         }
+        restoreNetwork(); // 还没找到正确的网络就取消了；已确认过则不改动
         setDetail(QStringLiteral("已断开"));
         setState(Offline);
+        return;
+    }
+
+    if (after == AfterNext) {
+        beginAttempt(m_nextAttempt);
+        return;
+    }
+    if (after == AfterDirect) {
+        enterDirect();
         return;
     }
 
@@ -737,8 +1168,18 @@ void ClientController::onProcessFinished(int exitCode, QProcess::ExitStatus stat
                                                             : QStringLiteral("代码 %1").arg(exitCode)),
                      m_errorText.isEmpty() ? LogParser::LevelInfo : LogParser::LevelError);
 
+    if (m_errorKind == LinkError && m_probing) {
+        attemptUnusable();
+        return;
+    }
+    settleError();
+}
+
+void ClientController::settleError()
+{
     if (scheduleRetry())
         return;
+    restoreNetwork();
     // 需要用户处理的错误不再自动重连；其余错误保留意图，本科生下一次断网时段结束后会再试
     if ((m_errorKind == AuthError && !m_timeRejected) || m_errorKind == PermissionError)
         m_wantOnline = false;
@@ -813,7 +1254,7 @@ void ClientController::handleLine(const QString &line, int rawLevel)
 
 void ClientController::handleGenericError(const QString &message)
 {
-    const auto [kind, text] = friendlyBackendError(message, m_settings->iface().trimmed());
+    const auto [kind, text] = friendlyBackendError(message, m_activeIface);
     if (kind != NoError) {
         if (m_errorText.isEmpty())
             setError(kind, text);
@@ -824,8 +1265,8 @@ void ClientController::handleGenericError(const QString &message)
 
 void ClientController::handleEvent(const LogParser::ParsedEvent &ev)
 {
-    // stop() 之后管道里残留的行只用于展示，不再改变状态/错误或弹通知
-    if (m_stopRequested) {
+    // stop() 或换网卡之后管道里残留的行只用于展示，不再改变状态/错误或弹通知
+    if (m_stopRequested || m_after != AfterNothing) {
         switch (ev.kind) {
         case EventKind::Info:
         case EventKind::ServerMessage:
@@ -894,6 +1335,7 @@ void ClientController::handleEvent(const LogParser::ParsedEvent &ev)
         break;
 
     case EventKind::FirstRequest:
+        confirmNetwork(); // 有交换机响应，就是这个网络
         setDetail(QStringLiteral("已收到交换机响应"));
         break;
 
@@ -949,6 +1391,12 @@ void ClientController::handleEvent(const LogParser::ParsedEvent &ev)
         m_resuming = false;
         m_timeRejected = false;
         m_retriesLeft = MaxRetries;
+        confirmNetwork();
+        // 下次优先
+        if (m_settings->autoIface())
+            m_settings->setIface(m_activeIface);
+        if (const QString uuid = m_attempts.value(m_attempt).uuid; !uuid.isEmpty())
+            m_settings->setProfile(uuid);
         setState(Online);
         setDetail(QStringLiteral("802.1X 认证成功，正在建立 Dr.com 会话"));
         emit notify(QStringLiteral("已连接校园网"),
@@ -988,9 +1436,7 @@ void ClientController::handleEvent(const LogParser::ParsedEvent &ev)
 
     case EventKind::NoResponse:
         if (m_state != Stopping) {
-            setError(NoResponseError, QStringLiteral("交换机无响应：未收到 802.1X 认证请求，请检查网线与网卡"));
-            setState(Reconnecting);
-            setDetail(QStringLiteral("交换机无响应"));
+            handleNoResponse();
         }
         break;
 
@@ -1040,7 +1486,7 @@ void ClientController::handleEvent(const LogParser::ParsedEvent &ev)
 
 void ClientController::tick()
 {
-    if (m_state == Online && m_onlineClock.isValid()) {
+    if ((m_state == Online || m_state == Direct) && m_onlineClock.isValid()) {
         const int secs = int(m_onlineOffsetSecs + m_onlineClock.elapsed() / 1000);
         if (secs != m_onlineSeconds) {
             m_onlineSeconds = secs;
@@ -1145,10 +1591,8 @@ void ClientController::enterWait(Wait kind, const QString &until, const QString 
 
 void ClientController::setWait(Wait kind)
 {
-    const bool before = running();
     m_wait = kind;
-    if (running() != before)
-        emit runningChanged();
+    updateRunning();
 }
 
 // ---------------------------------------------------------------- 演示状态（截图）
@@ -1157,7 +1601,8 @@ bool ClientController::applyDemoState(const QString &name)
 {
     static const QStringList known = { QStringLiteral("offline"), QStringLiteral("connecting"),
                                        QStringLiteral("online"), QStringLiteral("reconnecting"),
-                                       QStringLiteral("waiting"), QStringLiteral("error") };
+                                       QStringLiteral("waiting"), QStringLiteral("error"),
+                                       QStringLiteral("direct") };
     if (!known.contains(name))
         return false;
 
@@ -1226,6 +1671,12 @@ bool ClientController::applyDemoState(const QString &name)
         m_waitUntil = QStringLiteral("06:10");
         setDetail(QStringLiteral("当前时段不允许上网，将于 06:10 自动重连"));
         emit detailTextChanged();
+    } else if (name == QLatin1String("direct")) {
+        setActive(QStringLiteral("eth0"), QStringLiteral("GeneralDHCP"));
+        setState(Direct);
+        setDetail(QStringLiteral("已通过“GeneralDHCP”联网，当前网络无需校园网认证"));
+        m_onlineOffsetSecs = 65;
+        m_ticker.start();
     } else if (name == QLatin1String("error")) {
         log("8021X", 1, QStringLiteral("Unable to create raw socket: Operation not permitted"));
         log("8021X", 1, QStringLiteral("Unable to initialize 802.1x socket."));

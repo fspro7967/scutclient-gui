@@ -82,7 +82,8 @@ QtObject {
     // 状态分组：online / busy / wait / error / idle
     function stateKind(s) {
         switch (s) {
-        case Client.Online: return "online"
+        case Client.Online:
+        case Client.Direct: return "online"
         case Client.Starting:
         case Client.Connecting:
         case Client.Authenticating:

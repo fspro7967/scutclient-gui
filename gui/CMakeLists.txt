@@ -33,9 +33,11 @@ set(SCUTCLIENT_MOCK_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/mock/mock_scutclient.cpp
 qt_add_library(scutclient-core STATIC
     src/logparser.h src/logparser.cpp
     src/capability.h src/capability.cpp
+    src/nicselector.h src/nicselector.cpp
+    src/netprofile.h src/netprofile.cpp
 )
 target_include_directories(scutclient-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(scutclient-core PUBLIC Qt6::Core)
+target_link_libraries(scutclient-core PUBLIC Qt6::Core Qt6::Network)
 
 # 带 QML_ELEMENT 的类。GUI 目标把它们放进 qt_add_qml_module 的 SOURCES；
 # tst_controller 直接再编译一次（不经过 QML 类型注册，宏只是普通的 classinfo）。
@@ -145,6 +147,11 @@ qt_add_executable(tst_logparser tests/tst_logparser.cpp)
 target_link_libraries(tst_logparser PRIVATE scutclient-core Qt6::Test)
 add_test(NAME tst_logparser COMMAND tst_logparser)
 set_tests_properties(tst_logparser PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+qt_add_executable(tst_nicselector tests/tst_nicselector.cpp)
+target_link_libraries(tst_nicselector PRIVATE scutclient-core Qt6::Test)
+add_test(NAME tst_nicselector COMMAND tst_nicselector)
+set_tests_properties(tst_nicselector PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 if(SCUTCLIENT_HAVE_MOCK)
     qt_add_executable(tst_controller tests/tst_controller.cpp ${SCUTCLIENT_QML_CLASS_SOURCES})

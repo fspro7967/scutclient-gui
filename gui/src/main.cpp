@@ -5,7 +5,7 @@
 //   --screenshot <file.png>   加载界面约 1.5 秒后截图保存并退出（默认使用 offscreen 平台）
 //   --page <N>                初始页面（设置根对象 currentPage）
 //   --theme <light|dark>      本次运行覆盖主题（设置根对象 themeOverride，不保存）
-//   --state <demo>            演示状态：offline/connecting/online/reconnecting/waiting/error
+//   --state <demo>            演示状态：offline/connecting/online/reconnecting/waiting/error/direct
 //   --mock [scenario]         本次运行使用 mock_scutclient 假后端（不写入设置）
 
 #include "appsettings.h"
@@ -58,7 +58,7 @@ void printUsage()
 {
     std::fprintf(stderr,
                  "Usage: scutclient-gui [--mock [scenario]] [--screenshot <file.png>] [--page N]\n"
-                 "                      [--theme light|dark] [--state offline|connecting|online|reconnecting|waiting|error]\n"
+                 "                      [--theme light|dark] [--state offline|connecting|online|reconnecting|waiting|error|direct]\n"
                  "                      [--connect] [--delay ms]\n");
 }
 
@@ -258,7 +258,7 @@ int main(int argc, char *argv[])
         }
         window->show();
         if (opt.connect)
-            QTimer::singleShot(0, &client, &ClientController::start);
+            QTimer::singleShot(0, &client, &ClientController::autoStart);
         QObject::connect(&app, &QCoreApplication::aboutToQuit, &client, [&client] { client.shutdown(4000); });
         QTimer::singleShot(opt.delayMs, &app, [window, &opt] {
             const QImage img = window->grabWindow();
@@ -298,7 +298,7 @@ int main(int argc, char *argv[])
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &client, [&client] { client.shutdown(4000); });
 
     if (settings.autoConnect() && opt.demoState.isEmpty())
-        QTimer::singleShot(0, &client, &ClientController::start);
+        QTimer::singleShot(0, &client, &ClientController::autoStart);
 
     return app.exec();
 }

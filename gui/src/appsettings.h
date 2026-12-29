@@ -21,6 +21,10 @@ class AppSettings : public QObject
     // 身份："undergraduate"（本科生，每天 0:00–6:00 断网）或 "graduate"（研究生，全天不断网）
     Q_PROPERTY(QString identity READ identity WRITE setIdentity NOTIFY identityChanged)
     Q_PROPERTY(bool rememberPassword READ rememberPassword WRITE setRememberPassword NOTIFY rememberPasswordChanged)
+    // 自动识别网卡；打开时 iface 记录上次成功使用的网卡，仅作为排序依据之一
+    Q_PROPERTY(bool autoIface READ autoIface WRITE setAutoIface NOTIFY autoIfaceChanged)
+    // 连接时从系统已保存的有线/拨号配置里挑选并启用；profile 记录上次认证成功的配置 UUID
+    Q_PROPERTY(bool autoProfile READ autoProfile WRITE setAutoProfile NOTIFY autoProfileChanged)
     Q_PROPERTY(QString iface READ iface WRITE setIface NOTIFY ifaceChanged)
     Q_PROPERTY(QString dns READ dns WRITE setDns NOTIFY dnsChanged)
     Q_PROPERTY(QString hostname READ hostname WRITE setHostname NOTIFY hostnameChanged)
@@ -62,6 +66,12 @@ public:
     bool isUndergraduate() const { return m_identity == QLatin1String("undergraduate"); }
     bool rememberPassword() const { return m_rememberPassword; }
     void setRememberPassword(bool v);
+    bool autoIface() const { return m_autoIface; }
+    void setAutoIface(bool v);
+    bool autoProfile() const { return m_autoProfile; }
+    void setAutoProfile(bool v);
+    QString profile() const { return m_profile; }
+    void setProfile(const QString &v);
     QString iface() const { return m_iface; }
     void setIface(const QString &v);
     QString dns() const { return m_dns; }
@@ -111,6 +121,9 @@ signals:
     void usernameChanged();
     void identityChanged();
     void rememberPasswordChanged();
+    void autoIfaceChanged();
+    void autoProfileChanged();
+    void profileChanged();
     void ifaceChanged();
     void dnsChanged();
     void hostnameChanged();
@@ -137,6 +150,9 @@ private:
     QString m_username{};
     QString m_identity{};
     bool m_rememberPassword{};
+    bool m_autoIface{};
+    bool m_autoProfile{};
+    QString m_profile{};
     QString m_iface{};
     QString m_dns{};
     QString m_hostname{};

@@ -8,7 +8,7 @@ Qt 6 / QML 图形界面，并去掉了 OpenWrt 打包相关内容，专注于 Li
 
 - `src/`：C 编写的认证后端 `scutclient`（802.1X + Dr.com UDP 心跳），可单独在命令行使用。
 - `gui/`：图形前端 `scutclient-gui`，把后端作为子进程启动并解析其日志驱动界面；支持托盘、日志查看、
-  一键授予网络权限，默认把后端内嵌进单个可执行文件。详见 [gui/README.md](gui/README.md)。
+  自动识别网卡、点击连接时自动请求网络权限，默认把后端内嵌进单个可执行文件。详见 [gui/README.md](gui/README.md)。
 
 # 起因
 
@@ -33,7 +33,7 @@ sudo apt install libqt6widgets6 libqt6quickcontrols2-6 qt6-svg-plugins \
   qml6-module-qtquick-effects qml6-module-qtquick-shapes pkexec libcap2-bin
 ```
 
-其中 `pkexec` 和 `libcap2-bin` 用于界面上的“授予权限”。然后在下载目录里运行：
+其中 `pkexec` 和 `libcap2-bin` 用于首次连接时授予网络权限。然后在下载目录里运行：
 
 ```bash
 chmod +x scutclient-gui-linux-amd64
@@ -78,8 +78,9 @@ cmake -S gui -B build-gui-release -DCMAKE_BUILD_TYPE=Release && cmake --build bu
 build-gui/scutclient-gui
 ```
 
-在设置页填写账号、密码和网卡，选择身份（本科生每天 0:00 自动断开、6:00 自动重连；研究生全天不断网）后点击连接。后端需要 `CAP_NET_RAW` 才能收发 802.1X 报文，缺少时点界面上的
-“授予权限”，它会通过 `pkexec` 执行一次 `setcap`，之后即可以普通用户身份运行。关闭窗口默认最小化到托盘，
+在设置页填写账号和密码，选择身份（本科生每天 0:00 自动断开、6:00 自动重连；研究生全天不断网）后点击连接。
+网卡和系统里已保存的网络配置（静态 IP、DHCP、拨号）默认自动识别并启用，也可以在设置里分别关闭。后端需要 `CAP_NET_RAW` 才能收发 802.1X 报文，缺少时点击“连接”会弹出
+管理员授权窗口（通过 `pkexec` 执行一次 `setcap`），通过后自动继续连接，之后即可以普通用户身份运行。关闭窗口默认最小化到托盘，
 退出时会先发送 Logoff 下线。
 
 ## 命令行

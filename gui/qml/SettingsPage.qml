@@ -16,7 +16,7 @@ Item {
     readonly property var issues: {
         AppSettings.username; AppSettings.password; AppSettings.dns; AppSettings.hostname;
         AppSettings.udpServer; AppSettings.clientVersion; AppSettings.hash; AppSettings.netTime;
-        AppSettings.iface; AppSettings.debugLevel
+        AppSettings.iface; AppSettings.autoIface; AppSettings.debugLevel
         return AppSettings.validate()
     }
 
@@ -77,7 +77,7 @@ Item {
 
                 Banner {
                     Layout.fillWidth: true
-                    visible: Client.running
+                    visible: Client.running && Client.state !== Client.Direct
                     tone: Theme.accent
                     iconName: "about"
                     title: "认证正在进行"
@@ -156,6 +156,25 @@ Item {
                         description: "服务器地址一般无需修改"
                     }
                     FormRow {
+                        label: "自动识别网卡"
+                        hint: "按连接状态、IP、DNS 和名称挑选，没有响应时自动换下一块"
+                        Item { Layout.fillWidth: true }
+                        AppSwitch {
+                            checked: AppSettings.autoIface
+                            onToggled: AppSettings.autoIface = checked
+                        }
+                    }
+                    FormRow {
+                        label: "自动切换网络配置"
+                        hint: "从系统已保存的有线和拨号配置里挑选并启用，不成功会恢复原状"
+                        Item { Layout.fillWidth: true }
+                        AppSwitch {
+                            checked: AppSettings.autoProfile
+                            onToggled: AppSettings.autoProfile = checked
+                        }
+                    }
+                    FormRow {
+                        visible: !AppSettings.autoIface
                         label: "网卡"
                         AppComboBox {
                             id: ifaceBox

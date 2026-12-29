@@ -14,7 +14,8 @@ Item {
     readonly property string headline: {
         switch (Client.state) {
         case Client.Online: return "已接入校园网"
-        case Client.Starting: return "正在启动认证程序"
+        case Client.Direct: return "已联网"
+        case Client.Starting: return Client.authorizing ? "等待管理员授权" : "正在启动认证程序"
         case Client.Connecting: return "正在寻找认证服务器"
         case Client.Authenticating: return "正在核对账号"
         case Client.Reconnecting: return "连接中断，正在自动重连"
@@ -28,17 +29,20 @@ Item {
         if (Client.detailText !== "")
             return Client.detailText
         if (Client.state === Client.Offline)
-            return AppSettings.username !== "" ? "点击“连接”，使用下方账号通过有线网卡认证。"
-                                               : "先在设置里填写学号和密码。"
+            return AppSettings.username === "" ? "先在设置里填写学号和密码。"
+                 : Client.backendFound && !Client.hasPrivilege ? "点击“连接”开始认证。首次连接会请求一次管理员授权。"
+                                                               : "点击“连接”，使用下方账号通过有线网卡认证。"
         return ""
     }
 
     // 错误提示的标题 / 说明 / 操作
     readonly property var errorInfo: {
         switch (Client.errorKind) {
-        case 1: return { title: "认证程序缺少网络权限", hint: "授予权限后即可用普通用户身份认证，过程中会要求输入管理员密码。", action: "授予权限", icon: "shield" }
+        case 1: return { title: "认证程序缺少网络权限", hint: "授权一次后即可用普通用户身份认证，过程中会要求输入管理员密码。", action: "授权并连接", icon: "shield" }
         case 2: return { title: "账号认证未通过", hint: "检查学号和密码是否正确，或账号是否欠费、是否已在别处登录。", action: "修改账号", icon: "user" }
-        case 3: return { title: "网线或网卡不可用", hint: "确认网线已插好，并在设置里选择正确的有线网卡。", action: "选择网卡", icon: "ethernet" }
+        case 3: if (AppSettings.autoIface)
+                return { title: "网线或网卡不可用", hint: "确认网线已插好，然后重新识别。", action: "重新识别", icon: "refresh" }
+            return { title: "网线或网卡不可用", hint: "确认网线已插好，并在设置里选择正确的有线网卡。", action: "选择网卡", icon: "ethernet" }
         case 4: return { title: "认证服务器没有响应", hint: "程序会按退避间隔自动重试。若一直无响应，请确认网线接在校园网端口上。", action: "", icon: "" }
         case 5: return { title: "找不到认证程序", hint: "在设置的“开发者”分组里指定 scutclient 程序的位置。", action: "指定程序", icon: "folder" }
         default: return { title: "认证程序出错", hint: "完整过程记录在日志里。", action: "查看日志", icon: "logs" }
@@ -46,9 +50,10 @@ Item {
     }
     function errorAction() {
         switch (Client.errorKind) {
-        case 1: Client.grantPrivilege(); break
+        case 1: Client.start(); break
+        case 3: if (AppSettings.autoIface) { Client.start(); break }
+            page.navigate(1); break
         case 2:
-        case 3:
         case 5: page.navigate(1); break
         default: page.navigate(2)
         }
@@ -150,9 +155,11 @@ Item {
                             }
                             Text {
                                 Layout.fillWidth: true
-                                text: AppSettings.iface
+                                text: Client.running && Client.activeIface !== ""
+                                        ? Client.activeIface + (Client.activeProfile !== "" ? " · " + Client.activeProfile : "")
+                                    : AppSettings.autoIface ? "自动识别" : AppSettings.iface
                                 color: Theme.text
-                                font.family: Theme.monoFamily
+                                font.family: Client.running || !AppSettings.autoIface ? Theme.monoFamily : Theme.fontFamily
                                 font.pixelSize: Theme.fsBody
                                 elide: Text.ElideRight
                             }
@@ -170,6 +177,7 @@ Item {
                                 iconSize: 17
                                 font.pixelSize: Theme.fsLarge
                                 text: Client.state === Client.Stopping ? "正在断开"
+                                    : Client.authorizing ? "等待授权"
                                     : Client.state === Client.Starting ? "正在启动"
                                     : Client.running ? "断开连接" : "连接"
                                 loading: Client.busy
@@ -201,17 +209,6 @@ Item {
                 actionText: page.errorInfo.action
                 actionIcon: page.errorInfo.icon
                 onAction: page.errorAction()
-            }
-            Banner {
-                Layout.fillWidth: true
-                visible: Client.backendFound && !Client.hasPrivilege && Client.errorKind !== 1
-                tone: Theme.amber
-                iconName: "shield"
-                title: "认证程序还没有网络权限"
-                body: "认证需要收发原始网络帧（cap_net_raw）。授予一次后，以后都无需管理员身份。"
-                actionText: "授予权限"
-                actionIcon: "shield"
-                onAction: Client.grantPrivilege()
             }
             Banner {
                 Layout.fillWidth: true
@@ -314,7 +311,7 @@ Item {
                         Layout.preferredWidth: 1
                         iconName: "clock"
                         label: "在线时长"
-                        value: Client.state === Client.Online ? Client.formatDuration(Client.onlineSeconds) : ""
+                        value: page.kind === "online" ? Client.formatDuration(Client.onlineSeconds) : ""
                         valueColor: Theme.online
                         dividerRight: grid.hasRight(7); dividerBottom: grid.hasBottom(7)
                         firstColumn: 7 % strip.cols === 0; lastColumn: 7 % strip.cols === strip.cols - 1
