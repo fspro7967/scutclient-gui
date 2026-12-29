@@ -108,6 +108,17 @@ private slots:
     void profileDirectDropped();
     void profileUntouchedWhenDisabled();
 
+    void linkLostWhileOnline();
+    void linkGlitchIgnored();
+    void linkLostWhileDirect();
+    void linkLostSeenByBackendFirst();
+    void linkRetriesUntilNetworkReady();
+    void linkWaitCanBeCancelled();
+    void linkWaitYieldsToCurfew();
+
+    void reachDegradesAndRecovers();
+    void reachStopsWithLink();
+
     void connectAsksForPrivilege();
     void connectPrivilegeDenied();
     void connectPrivilegeCancelledByStop();
@@ -120,6 +131,8 @@ private:
     void useNics(const QStringList &names);
     QString nicBackend();
     QStringList triedIfaces() const;
+    void useLink();
+    void useFakePing();
     void useFakePkexec(int exitCode);
     void useFakeNetwork(const QStringList &nics, const QStringList &campus);
     void touchFlag(const QString &name) { writeScript(QStringLiteral("net-") + name, "1"); }
@@ -133,6 +146,7 @@ private:
     QList<int> m_states;
     QByteArray m_path = qgetenv("PATH");
     QDateTime m_now; // 控制器看到的时间
+    bool m_linkUp = true; // 网线是否插好（所有网卡）
 };
 
 void TestController::initTestCase()
@@ -170,6 +184,9 @@ void TestController::init()
     m_client->setBackendOverride(QStringLiteral(MOCK_SCUTCLIENT_PATH));
     setTime(12, 0);
     m_client->setClock([this] { return m_now; });
+    m_linkUp = true;
+    m_client->setLinkProbe([this](const QString &) { return m_linkUp; }, 100); // 不看本机真实网卡
+    m_client->reachMonitor()->setProbe({}, 0, 0); // 默认不 ping
     m_states.clear();
     m_states << m_client->state();
     connect(m_client.get(), &ClientController::stateChanged, this,
@@ -1007,6 +1024,215 @@ void TestController::profileUntouchedWhenDisabled()
     QTRY_COMPARE_WITH_TIMEOUT(m_client->retryCount(), 1, StepTimeout);
     QVERIFY(netCommands().isEmpty());
     QVERIFY(!m_states.contains(State::Direct));
+}
+
+// ---------------------------------------------------------------- 网线断开与插回
+
+// 上线后不再输出任何日志的后端（真实校园网上就是这样）；拔线时启动则和真实后端一样报错退出
+void TestController::useLink()
+{
+    QFile::remove(m_tmp.filePath(QStringLiteral("no-ip")));
+    m_client->setBackendOverride(writeScript(QStringLiteral("scutclient_link.sh"), "D='" + m_tmp.path().toUtf8() + R"sh('
+say() { echo "[2026-12-16 12:00:00][$1][$2]:[$3]"; }
+trap 'say "ALL  " INF Exiting...; exit 0' TERM
+[ -e "$D/no-ip" ] && { say "INIT " ERROR "Unable to get IP address of eth0: Cannot assign requested address"; exit 0; }
+say "INIT " INF "IP: 10.0.0.2"
+say 8021X INF "Client: Multcast Start."
+say 8021X INF "Received the first request."
+say 8021X INF "Server: Success."
+while true; do
+  [ -e "$D/drop" ] && { rm "$D/drop"; say "INIT " ERROR "eth0 link down. Please check it."; exit 1; }
+  sleep 0.05
+done
+)sh"));
+}
+
+void TestController::linkLostWhileOnline()
+{
+    useLink();
+    QSignalSpy notifySpy(m_client.get(), &ClientController::notify);
+    QSignalSpy linkSpy(m_client.get(), &ClientController::linkChanged);
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    notifySpy.clear();
+
+    m_linkUp = false;
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::NoLink, 3000);
+    QCOMPARE(m_client->stateText(), QStringLiteral("网线已断开"));
+    QCOMPARE(m_client->errorKind(), int(ClientController::LinkError));
+    QVERIFY(m_client->detailText().contains(QStringLiteral("eth0")));
+    QVERIFY(m_client->localIp().isEmpty());
+    QVERIFY(m_client->running()); // 界面上可以取消
+    QTRY_VERIFY_WITH_TIMEOUT(m_log->containsMessage(QStringLiteral("Exiting...")), 5000);
+    QTest::qWait(500);
+    QCOMPARE(m_client->state(), State::NoLink);
+    QCOMPARE(notifySpy.count(), 1); // 只提示一次
+    QCOMPARE(notifySpy.first().at(0).toString(), QStringLiteral("网线已断开"));
+    QCOMPARE(linkSpy.count(), 1);
+
+    m_linkUp = true;
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    QCOMPARE(m_client->errorKind(), 0);
+    QCOMPARE(linkSpy.count(), 2);
+    QVERIFY2(!m_states.contains(State::Error), qPrintable(describe(m_states)));
+
+    // 再次断开同样有效
+    m_linkUp = false;
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::NoLink, 3000);
+}
+
+void TestController::linkGlitchIgnored()
+{
+    useLink();
+    int probes = 0;
+    m_client->setLinkProbe([&probes](const QString &) { return ++probes % 2 == 0; }, 50); // 每次断开后立即恢复
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    QTRY_VERIFY_WITH_TIMEOUT(probes >= 8, 5000);
+    QVERIFY(!m_states.contains(State::NoLink));
+    m_client->setLinkProbe([](const QString &) { return true; }, 1000); // probes 即将失效
+}
+
+void TestController::linkLostWhileDirect()
+{
+    useFakeNetwork({ QStringLiteral("nic0") }, {});
+    touchFlag(QStringLiteral("full"));
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Direct, StepTimeout);
+    m_linkUp = false;
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::NoLink, 3000);
+    m_linkUp = true;
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Direct, StepTimeout);
+}
+
+void TestController::linkLostSeenByBackendFirst()
+{
+    useLink();
+    m_client->setLinkProbe([this](const QString &) { return m_linkUp; }, 1500);
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    m_linkUp = false;
+    writeScript(QStringLiteral("drop"), "");
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::NoLink, 1000);
+    QVERIFY2(!m_states.contains(State::Error), qPrintable(describe(m_states)));
+    m_linkUp = true;
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+}
+
+void TestController::linkRetriesUntilNetworkReady()
+{
+    // 刚插回时网卡还没有 IP：稍后重试（与身份无关），而不是报错结束
+    useLink();
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    m_linkUp = false;
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::NoLink, 3000);
+    writeScript(QStringLiteral("no-ip"), "");
+    m_linkUp = true;
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->waitUntil(), QStringLiteral("12:00:10"), StepTimeout);
+    QCOMPARE(m_client->state(), State::Waiting);
+    QFile::remove(m_tmp.filePath(QStringLiteral("no-ip")));
+    setTime(12, 0, 10);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    QVERIFY2(!m_states.contains(State::Error), qPrintable(describe(m_states)));
+}
+
+void TestController::linkWaitCanBeCancelled()
+{
+    useLink();
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    // 刚断开、后端还在退出时就点“断开连接”
+    connect(m_client.get(), &ClientController::linkChanged, m_client.get(), &ClientController::stop, Qt::QueuedConnection);
+    m_linkUp = false;
+    QTRY_VERIFY_WITH_TIMEOUT(m_states.contains(State::NoLink), 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Offline, 8000);
+    QVERIFY(!m_client->running());
+    QCOMPARE(m_client->errorKind(), 0);
+    m_linkUp = true;
+    QTest::qWait(500);
+    QCOMPARE(m_client->state(), State::Offline); // 取消后插回网线不再自动重连
+}
+
+void TestController::linkWaitYieldsToCurfew()
+{
+    useLink();
+    m_settings->setIdentity(QStringLiteral("undergraduate"));
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    m_linkUp = false;
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::NoLink, 3000);
+    setTime(0, 0);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Waiting, 8000);
+    m_linkUp = true; // 断网时段内插回也不连接
+    QTest::qWait(500);
+    QCOMPARE(m_client->state(), State::Waiting);
+    setTime(6, 0);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+}
+
+// ---------------------------------------------------------------- 内网与外网检测（细节见 tst_reachmonitor）
+
+// 假 ping：存在 noping-gw / noping-net 时网关 / 外网无响应
+void TestController::useFakePing()
+{
+    QFile::remove(m_tmp.filePath(QStringLiteral("noping-gw")));
+    QFile::remove(m_tmp.filePath(QStringLiteral("noping-net")));
+    writeScript(QStringLiteral("ping"), "D='" + m_tmp.path().toUtf8() + R"sh('
+for ip; do :; done
+[ "$ip" = 10.0.0.1 ] && t=gw || t=net
+[ -e "$D/noping-$t" ] && exit 1
+echo "64 bytes from $ip: icmp_seq=1 ttl=64 time=1.25 ms"
+)sh");
+    qputenv("PATH", m_tmp.path().toLocal8Bit() + ':' + m_path);
+    m_client->reachMonitor()->setProbe([](const QString &) { return QStringLiteral("10.0.0.1"); }, 50, 20);
+}
+
+void TestController::reachDegradesAndRecovers()
+{
+    useLink();
+    useFakePing();
+    QSignalSpy notifySpy(m_client.get(), &ClientController::notify);
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    QTRY_COMPARE(m_client->internetText(), QStringLiteral("114.114.114.114 · 1.3 ms"));
+    QCOMPARE(m_client->intranetText(), QStringLiteral("10.0.0.1 · 1.3 ms"));
+    QCOMPARE(m_client->stateText(), QStringLiteral("已在线"));
+    QVERIFY(!m_client->degraded());
+    notifySpy.clear();
+
+    writeScript(QStringLiteral("noping-net"), "");
+    QTRY_COMPARE(m_client->stateText(), QStringLiteral("外网不通"));
+    QVERIFY(m_client->degraded());
+    QVERIFY(m_client->reachText().contains(QStringLiteral("内网正常")));
+    QCOMPARE(m_client->state(), State::Online); // 认证会话仍在，不主动断开
+    writeScript(QStringLiteral("noping-gw"), "");
+    QTRY_COMPARE(m_client->stateText(), QStringLiteral("内网不通"));
+    QVERIFY(m_client->reachText().contains(QStringLiteral("10.0.0.1")));
+
+    QFile::remove(m_tmp.filePath(QStringLiteral("noping-gw")));
+    QFile::remove(m_tmp.filePath(QStringLiteral("noping-net")));
+    QTRY_COMPARE(m_client->stateText(), QStringLiteral("已在线"));
+    QVERIFY(m_client->reachText().isEmpty());
+    QCOMPARE(notifySpy.first().at(0).toString(), QStringLiteral("外网不通"));
+    QCOMPARE(notifySpy.at(1).at(0).toString(), QStringLiteral("内网不通"));
+    QCOMPARE(notifySpy.constLast().at(0).toString(), QStringLiteral("网络已恢复"));
+}
+
+void TestController::reachStopsWithLink()
+{
+    useLink();
+    useFakePing();
+    m_client->start();
+    writeScript(QStringLiteral("noping-net"), "");
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->stateText(), QStringLiteral("外网不通"), StepTimeout);
+    QSignalSpy notifySpy(m_client.get(), &ClientController::notify);
+    m_linkUp = false;
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::NoLink, 3000);
+    QCOMPARE(m_client->stateText(), QStringLiteral("网线已断开"));
+    QVERIFY(!m_client->degraded());
+    QVERIFY(m_client->internetText().isEmpty());
+    QCOMPARE(notifySpy.count(), 1); // 只有“网线已断开”，没有误报“网络已恢复”
 }
 
 // ---------------------------------------------------------------- 点击连接时授权

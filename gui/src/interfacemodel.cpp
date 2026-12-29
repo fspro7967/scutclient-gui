@@ -176,6 +176,11 @@ QString InterfaceModel::defaultInterfaceName()
     return firstWired ? firstWired->name : QStringLiteral("eth0");
 }
 
+bool InterfaceModel::hasLink(const QString &iface)
+{
+    return QNetworkInterface::interfaceFromName(iface).flags().testFlag(QNetworkInterface::IsRunning);
+}
+
 QList<NicSelector::Nic> InterfaceModel::probe(const QString &udpServer)
 {
     QList<NicSelector::Nic> nics;

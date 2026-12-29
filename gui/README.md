@@ -8,9 +8,9 @@ scutclient 的 Qt 6 / QML 桌面前端（仅 Linux）。前端不改动认证协
 依赖的 apt 安装命令见[根目录 README](../README.md#安装)（运行时依赖和编译依赖都需要）。
 
 ```bash
-cmake -S . -B build && cmake --build build                       # 后端 build/scutclient
-cmake -S gui -B build-gui && cmake --build build-gui -j2         # 前端 build-gui/scutclient-gui
-ctest --test-dir build-gui                                       # 单元测试 + 模拟后端状态机测试
+cmake -S . -B build && cmake --build build  # 后端 build/scutclient
+cmake -S gui -B build-gui-Debug -DCMAKE_BUILD_TYPE=Debug && cmake --build build-gui-Debug -j2  # 前端 build-gui-Debug/scutclient-gui
+ctest --test-dir build-gui-Debug  # 单元测试 + 模拟后端状态机测试
 ```
 
 ## 单文件发布
@@ -18,10 +18,10 @@ ctest --test-dir build-gui                                       # 单元测试 
 默认（`SCUTCLIENT_EMBED_BACKEND=ON`）会把 C 后端一起编进 `scutclient-gui`：
 
 ```bash
-cmake -S gui -B build-gui-release -DCMAKE_BUILD_TYPE=Release && cmake --build build-gui-release -j2
+cmake -S gui -B build-gui-Release -DCMAKE_BUILD_TYPE=Release && cmake --build build-gui-Release -j2
 ```
 
-只需复制 `build-gui-release/scutclient-gui` 这一个文件。首次运行时后端会释放到
+只需复制 `build-gui-Release/scutclient-gui` 这一个文件。首次运行时后端会释放到
 `~/.local/share/scutclient/scutclient`（内容未变时不会重写，所以对它执行过的 setcap 会一直有效；
 升级 GUI 后内嵌后端变化时会重新释放，下次点击“连接”时会再请求一次授权）。
 目标机仍需安装 Qt 6 等运行时依赖，apt 命令见[根目录 README](../README.md#安装)。
@@ -29,7 +29,7 @@ cmake -S gui -B build-gui-release -DCMAKE_BUILD_TYPE=Release && cmake --build bu
 ## 运行
 
 ```bash
-build-gui/scutclient-gui
+build-gui-Debug/scutclient-gui
 ```
 
 后端需要 `CAP_NET_RAW` 才能收发 802.1X 报文。缺少时，点击“连接”会通过 `pkexec` 弹出授权窗口，
@@ -68,6 +68,23 @@ build-gui/scutclient-gui
 
 能否访问互联网先看 NetworkManager 的检测结果，不通过时再绑定该网卡与公共 DNS（223.5.5.5、119.29.29.29）尝试建立一次 TCP 连接，不发送数据。
 
+## 网线检测
+
+连接期间每 5 秒检查一次正在使用的网卡（复查一次以忽略瞬断），网线断开后约 6 秒内弹出通知，托盘、窗口和设置页同步显示“网线已断开”。
+插回后自动重连；网络尚未就绪（如还没有 IP）时每 10 秒重试一次，最多 30 次。点“断开连接”可取消。
+这只能发现本机网卡一侧的断开，上游断开由下面的内网与外网检测发现。
+
+## 内网与外网检测
+
+上线（“已在线”或“已联网”）后每 10 秒 ping 一次，结果显示在概览页：
+
+- **内网**：当前网卡的默认网关（读取 `/proc/net/route`）；
+- **外网**：114.114.114.114。有的网络里它不回应 ping，所以没有响应时再 ping 一次 223.5.5.5 复核，两者都不通才算失败。
+
+出现无响应后每 2 秒复查，连续 3 次才判定不通，托盘图标变为琥珀色并弹出通知：只有外网不通时为“外网不通”，网关也不通时为“内网不通”。
+不少网关从不回应 ping，因此网关在本次上线后回应过才会用来判断内网。检测只作提示，不会断开或重新认证。
+ping 绑定在当前网卡上，不受代理软件（TUN）影响；使用系统的 `ping` 命令，找不到时跳过检测并写入日志。
+
 ## 身份与断网时段
 
 设置 → 账号 → 身份：
@@ -83,12 +100,12 @@ build-gui/scutclient-gui
 
 | 方式 | 命令 | 测什么 |
 |---|---|---|
-| 模拟后端 | `build-gui/scutclient-gui --mock [success\|bad_password\|no_response\|link_down\|no_permission\|flaky\|net_time\|in_use]` | 界面在各种情况下的表现，无需任何权限 |
+| 模拟后端 | `build-gui-Debug/scutclient-gui --mock [success\|bad_password\|no_response\|link_down\|no_permission\|flaky\|net_time\|in_use]` | 界面在各种情况下的表现，无需任何权限 |
 | 假服务端 + 真实后端 | `gui/tools/e2e.sh` | 真实 `scutclient` 的 802.1X/Dr.com 流程（无需 root，使用 `unshare -Urn` + veth） |
 | 假服务端 + 真实后端 + GUI | 见下 | 整条链路 |
 
 ```bash
-gui/tools/sim-env.sh --scenario success -- build-gui/scutclient-gui
+gui/tools/sim-env.sh --scenario success -- build-gui-Debug/scutclient-gui
 ```
 
 在 GUI 设置里把认证服务器设为 `10.9.0.1`、账号 `test` / `test123`（与 `--username/--password` 一致），
@@ -97,7 +114,7 @@ gui/tools/sim-env.sh --scenario success -- build-gui/scutclient-gui
 离屏截图（调试界面用）：
 
 ```bash
-QT_QPA_PLATFORM=offscreen build-gui/scutclient-gui --mock success --connect --delay 4000 \
+QT_QPA_PLATFORM=offscreen build-gui-Debug/scutclient-gui --mock success --connect --delay 4000 \
     --screenshot out.png --page 0 --theme dark
 ```
 

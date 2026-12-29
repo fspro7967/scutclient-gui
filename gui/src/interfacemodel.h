@@ -65,6 +65,8 @@ public:
     static QList<Iface> scan();
     // 默认认证网卡：第一个非回环、非无线、非虚拟的以太网口（优先已连接的），找不到返回 "eth0"
     static QString defaultInterfaceName();
+    // 网卡是否已插好网线（与后端相同，按 IFF_RUNNING 判断）；网卡不存在时为 false
+    static bool hasLink(const QString &iface);
     // 采集自动识别所需的特征（DNS、路由等）。会短暂运行 resolvectl/nmcli，只在发起连接时调用
     static QList<NicSelector::Nic> probe(const QString &udpServer);
     // 这些网卡上可用的 NetworkManager 配置；未使用 NetworkManager 时为空

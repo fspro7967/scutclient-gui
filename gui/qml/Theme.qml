@@ -90,13 +90,14 @@ QtObject {
         case Client.Reconnecting:
         case Client.Stopping: return "busy"
         case Client.Waiting: return "wait"
-        case Client.Error: return "error"
+        case Client.Error:
+        case Client.NoLink: return "error"
         default: return "idle"
         }
     }
     function stateColor(s) {
         switch (stateKind(s)) {
-        case "online": return online
+        case "online": return Client.degraded ? amber : online
         case "busy": return amber
         case "wait": return accent
         case "error": return danger
@@ -105,7 +106,7 @@ QtObject {
     }
     function stateSoftColor(s) {
         switch (stateKind(s)) {
-        case "online": return onlineSoft
+        case "online": return Client.degraded ? amberSoft : onlineSoft
         case "busy": return amberSoft
         case "wait": return accentSoft
         case "error": return dangerSoft

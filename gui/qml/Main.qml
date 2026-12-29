@@ -15,7 +15,7 @@ ApplicationWindow {
     minimumWidth: 820
     minimumHeight: 560
     visible: true
-    title: Client.state === Client.Online ? "scutclient · 已在线" : "scutclient"
+    title: Client.state === Client.Online || Client.state === Client.NoLink ? "scutclient · " + Client.stateText : "scutclient"
     color: Theme.bg
     font.family: Theme.fontFamily
     font.pixelSize: Theme.fsBody

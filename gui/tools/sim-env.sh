@@ -42,7 +42,7 @@ usage() {
 示例:
   $(basename "$0") -- build/scutclient --username test --password test123 \\
         --iface ${CLIENT_IF} --udp-server ${SERVER_IP%/*} --hostname sim
-  $(basename "$0") --scenario bad_password -- build-gui/scutclient-gui
+  $(basename "$0") --scenario bad_password -- build-gui-Debug/scutclient-gui
   $(basename "$0") -- bash          # 进去手动折腾（ip addr、tcpdump 等）
 
 注意:

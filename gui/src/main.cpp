@@ -5,7 +5,8 @@
 //   --screenshot <file.png>   加载界面约 1.5 秒后截图保存并退出（默认使用 offscreen 平台）
 //   --page <N>                初始页面（设置根对象 currentPage）
 //   --theme <light|dark>      本次运行覆盖主题（设置根对象 themeOverride，不保存）
-//   --state <demo>            演示状态：offline/connecting/online/reconnecting/waiting/error/direct
+//   --state <demo>            演示状态：offline/connecting/online/reconnecting/waiting/error/direct/nolink/
+//                             nointernet/nointranet
 //   --mock [scenario]         本次运行使用 mock_scutclient 假后端（不写入设置）
 
 #include "appsettings.h"
@@ -58,7 +59,7 @@ void printUsage()
 {
     std::fprintf(stderr,
                  "Usage: scutclient-gui [--mock [scenario]] [--screenshot <file.png>] [--page N]\n"
-                 "                      [--theme light|dark] [--state offline|connecting|online|reconnecting|waiting|error|direct]\n"
+                 "                      [--theme light|dark] [--state offline|connecting|online|reconnecting|waiting|error|direct|nolink|nointernet|nointranet]\n"
                  "                      [--connect] [--delay ms]\n");
 }
 
@@ -222,6 +223,8 @@ int main(int argc, char *argv[])
     InterfaceModel interfaces(nullptr);
     ClientController client(&settings, &logModel);
     TrayIcon tray(&client);
+    // 设置页网卡列表里的“已连接 / 未插网线”同步更新
+    QObject::connect(&client, &ClientController::linkChanged, &interfaces, &InterfaceModel::refresh);
 
     if (opt.mock) {
         const QString mock = mockBackendPath();

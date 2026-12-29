@@ -12,6 +12,7 @@
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QJSEngine>
+#include <QNetworkInterface>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QQmlEngine>
@@ -30,6 +31,9 @@ namespace {
 
 constexpr int CurfewEndHour = 6;      // 本科生断网时段为每天 0:00 到 6:00（本地时间）
 constexpr int RetryIntervalSecs = 60; // 自动重连未成功时的重试间隔
+constexpr int LinkRetrySecs = 10;     // 网线插回后网络尚未就绪（如还没有 IP）时的重试间隔
+constexpr int LinkCheckMs = 5000;     // 检查网线是否插好的间隔
+constexpr int LinkConfirmMs = 1000;   // 发现断开后的复查间隔，忽略网卡重新协商时的瞬断
 constexpr int DirectPollMs = 10000;    // 直接联网时检查配置是否仍启用的间隔
 constexpr int MaxRetries = 30;        // 连续重试次数上限，容忍时钟误差和交换机端口延迟恢复
 
@@ -113,6 +117,7 @@ ClientController::ClientController(AppSettings *settings, LogModel *log, QObject
     : QObject(parent)
     , m_settings(settings)
     , m_log(log)
+    , m_linkIntervalMs(LinkCheckMs)
 {
     Q_ASSERT(settings && log);
     if (!s_instance)
@@ -120,6 +125,16 @@ ClientController::ClientController(AppSettings *settings, LogModel *log, QObject
 
     m_nicProbe = [this] { return InterfaceModel::probe(m_settings->udpServer()); };
     m_privilegeCheck = &Capability::canUseRawSocket;
+
+    // 模拟后端不碰真实网卡，视为一直插着网线
+    m_linkProbe = [this](const QString &iface) { return backendIsMock() || InterfaceModel::hasLink(iface); };
+    connect(&m_linkTimer, &QTimer::timeout, this, &ClientController::checkLink);
+    m_linkTimer.start(m_linkIntervalMs);
+
+    connect(&m_reachMonitor, &ReachMonitor::updated, this, &ClientController::onReachUpdated);
+    connect(&m_reachMonitor, &ReachMonitor::unavailable, this, [this](const QString &reason) {
+        m_log->appendGui(QStringLiteral("无法运行 ping，不检测内网与外网：%1").arg(reason), LogParser::LevelError);
+    });
 
     m_ticker.setInterval(1000);
     connect(&m_ticker, &QTimer::timeout, this, &ClientController::tick);
@@ -180,18 +195,23 @@ QString ClientController::stateTextFor(State s)
     case Stopping:       return QStringLiteral("正在断开");
     case Error:          return QStringLiteral("出错");
     case Direct:         return QStringLiteral("已联网");
+    case NoLink:         return QStringLiteral("网线已断开");
     }
     return {};
 }
 
 QString ClientController::stateText() const
 {
+    if (m_reach == ReachMonitor::NoInternet)
+        return QStringLiteral("外网不通");
+    if (m_reach == ReachMonitor::NoIntranet)
+        return QStringLiteral("内网不通");
     return stateTextFor(m_state);
 }
 
 bool ClientController::running() const
 {
-    // 断网时段内等待自动重连、正在切换网络配置也算运行中：界面上应显示“断开连接”而不是“连接”
+    // 等待自动重连（断网时段、网线断开）、正在切换网络配置也算运行中：界面上应显示“断开连接”而不是“连接”
     return m_processRunning || m_wait != NoWait || m_netProcess || m_state == Direct;
 }
 
@@ -245,8 +265,13 @@ void ClientController::setState(State s)
 
     if (s != Direct)
         m_directTimer.stop();
+    if (s == Online || s == Direct)
+        startReach();
+    else if (old == Online || old == Direct)
+        m_reachMonitor.stop();
 
     emit stateChanged();
+    emit stateTextChanged();
     updateBusy();
     updateRunning();
 }
@@ -400,6 +425,13 @@ void ClientController::setPrivilegeCheck(std::function<bool(const QString &)> ch
     refreshBackend();
 }
 
+void ClientController::setLinkProbe(std::function<bool(const QString &)> probe, int intervalMs)
+{
+    m_linkProbe = std::move(probe);
+    m_linkIntervalMs = intervalMs;
+    m_linkTimer.start(intervalMs);
+}
+
 QStringList ClientController::buildArguments(const QString &iface) const
 {
     const AppSettings *s = m_settings;
@@ -465,10 +497,13 @@ void ClientController::begin(bool interactive)
 {
     if (m_process && m_process->state() != QProcess::NotRunning)
         return; // 已在运行
-    if (m_wait == CurfewWait || m_connectAfterGrant || m_netProcess || m_state == Direct)
-        return; // 已在等待断网时段结束、等待授权、切换网络，或已直接联网
+    if (m_wait == CurfewWait || m_wait == LinkWait || m_connectAfterGrant || m_netProcess || m_state == Direct)
+        return; // 已在等待断网时段结束、等待插回网线、等待授权、切换网络，或已直接联网
     m_wantOnline = true;
     m_resuming = false;
+    m_established = false;
+    m_linkRecovery = false;
+    m_linkIface.clear();
     m_retriesLeft = MaxRetries;
     if (!preflight())
         return;
@@ -720,6 +755,10 @@ void ClientController::enterDirect()
 {
     const NetProfile::Attempt &a = m_attempts.at(m_attempt);
     m_probing = false;
+    m_established = true;
+    m_wasDirect = true;
+    m_linkRecovery = false;
+    m_linkIface.clear();
     m_wantOnline = false; // 与校园网认证和断网时段无关
     restoreNetwork(a.iface);
     clearError();
@@ -875,6 +914,7 @@ void ClientController::stop()
     if (m_stopRequested)
         return;
     m_stopRequested = true;
+    setWait(NoWait); // 可能刚因网线断开进入等待，后端还在退出
     m_log->appendGui(QStringLiteral("正在断开连接…"));
     setDetail(QStringLiteral("正在发送下线请求…"));
     setState(Stopping);
@@ -1151,6 +1191,10 @@ void ClientController::onProcessFinished(int exitCode, QProcess::ExitStatus stat
         enterDirect();
         return;
     }
+    if (after == AfterLinkLost) { // 已在等待插回网线
+        m_ticker.start();
+        return;
+    }
 
     if (status == QProcess::CrashExit) {
         if (m_errorText.isEmpty())
@@ -1177,6 +1221,15 @@ void ClientController::onProcessFinished(int exitCode, QProcess::ExitStatus stat
 
 void ClientController::settleError()
 {
+    // 后端或 NetworkManager 可能比定时检查更早发现网线断开
+    if (m_established && m_errorKind == LinkError) {
+        if (m_linkIface.isEmpty())
+            m_linkIface = m_activeIface;
+        if (!m_linkProbe(m_linkIface)) {
+            enterLinkWait();
+            return;
+        }
+    }
     if (scheduleRetry())
         return;
     restoreNetwork();
@@ -1389,6 +1442,10 @@ void ClientController::handleEvent(const LogParser::ParsedEvent &ev)
         clearError();
         m_lastGenericError.clear();
         m_resuming = false;
+        m_established = true;
+        m_wasDirect = false;
+        m_linkRecovery = false;
+        m_linkIface.clear();
         m_timeRejected = false;
         m_retriesLeft = MaxRetries;
         confirmNetwork();
@@ -1542,7 +1599,7 @@ void ClientController::checkSchedule()
 
 void ClientController::resume()
 {
-    m_resuming = true;
+    m_resuming = !(m_linkRecovery && m_wasDirect); // 原来就是直接联网的，允许再次直接联网
     launch();
 }
 
@@ -1562,17 +1619,20 @@ void ClientController::enterCurfewWait()
 
 bool ClientController::scheduleRetry()
 {
-    if (!m_wantOnline || m_retriesLeft <= 0 || !m_settings->isUndergraduate())
+    if (!m_wantOnline || m_retriesLeft <= 0)
         return false;
-    // 服务器仍按断网时段拒绝（两边时钟有误差），或者刚恢复供网时网线/IP 还没就绪
+    // 服务器仍按断网时段拒绝（两边时钟有误差），或者刚恢复供网、刚插回网线时网线/IP 还没就绪
     const bool transient = m_errorKind == LinkError || m_errorKind == NoResponseError || m_errorKind == OtherError;
-    if (!m_timeRejected && !(m_resuming && transient))
+    const bool curfew = m_settings->isUndergraduate() && (m_timeRejected || (m_resuming && transient));
+    if (!curfew && !(m_linkRecovery && transient))
         return false;
 
     --m_retriesLeft;
-    m_retryAt = m_clock().addSecs(RetryIntervalSecs);
-    const QString until = m_retryAt.toString(QStringLiteral("HH:mm"));
-    const QString text = QStringLiteral("网络尚未开放，将于 %1 再次尝试").arg(until);
+    const bool soon = m_linkRecovery && !m_timeRejected;
+    m_retryAt = m_clock().addSecs(soon ? LinkRetrySecs : RetryIntervalSecs);
+    const QString until = m_retryAt.toString(soon ? QStringLiteral("HH:mm:ss") : QStringLiteral("HH:mm"));
+    const QString text = (soon ? QStringLiteral("网络尚未就绪，将于 %1 再次尝试")
+                               : QStringLiteral("网络尚未开放，将于 %1 再次尝试")).arg(until);
     m_log->appendGui(text);
     enterWait(RetryWait, until, text);
     return true;
@@ -1595,6 +1655,143 @@ void ClientController::setWait(Wait kind)
     updateRunning();
 }
 
+// ---------------------------------------------------------------- 网线检测
+
+void ClientController::checkLink()
+{
+    const bool running = m_process && m_process->state() != QProcess::NotRunning;
+    if (m_wait == LinkWait) {
+        if (running || !m_linkProbe(m_linkIface))
+            return;
+        m_log->appendGui(QStringLiteral("网卡 %1 的网线已插好，自动重连").arg(m_linkIface));
+        emit linkChanged();
+        m_linkRecovery = true;
+        m_wantOnline = true;
+        m_retriesLeft = MaxRetries;
+        resume();
+        return;
+    }
+
+    // 识别网络期间不检查：启用网络配置会让网卡短暂断开，失败时由识别流程处理
+    const bool inUse = m_state == Direct
+        || (running && !m_probing && !m_stopRequested && m_after == AfterNothing && m_state != Waiting);
+    if (!inUse || m_linkProbe(m_activeIface)) {
+        if (std::exchange(m_linkSuspect, false))
+            m_linkTimer.start(m_linkIntervalMs);
+        return;
+    }
+    if (!m_linkSuspect) {
+        m_linkSuspect = true;
+        m_linkTimer.start(qMin(LinkConfirmMs, m_linkIntervalMs));
+        return;
+    }
+    m_linkSuspect = false;
+    m_linkTimer.start(m_linkIntervalMs);
+    loseLink();
+}
+
+void ClientController::loseLink()
+{
+    m_linkIface = m_activeIface;
+    enterLinkWait();
+    if (m_process && m_process->state() != QProcess::NotRunning) {
+        m_after = AfterLinkLost; // 会话已失效，插回后重新认证
+        m_process->terminate();
+        m_killTimer.start(4000);
+    }
+}
+
+void ClientController::enterLinkWait()
+{
+    m_established = true;
+    m_linkRecovery = false;
+    const QString text = QStringLiteral("网卡 %1 的网线已断开").arg(m_linkIface);
+    m_log->appendGui(text, LogParser::LevelError);
+    if (!m_localIp.isEmpty()) {
+        m_localIp.clear();
+        emit infoChanged();
+    }
+    setWait(LinkWait);
+    setError(LinkError, text);
+    setDetail(QStringLiteral("%1，插回后会自动重新连接").arg(text));
+    setState(NoLink);
+    m_ticker.start();
+    emit linkChanged();
+    emit notify(QStringLiteral("网线已断开"), m_detailText);
+}
+
+// ---------------------------------------------------------------- 内网与外网检测
+
+void ClientController::startReach()
+{
+    if (backendIsMock())
+        return; // 模拟后端不碰真实网络
+    QString iface = m_activeIface;
+    if (m_attempts.value(m_attempt).kind == NetProfile::Pppoe) {
+        // 拨号后流量走 ppp 接口，而不是承载它的网卡
+        iface.clear();
+        for (const QNetworkInterface &ni : QNetworkInterface::allInterfaces()) {
+            if (ni.name().startsWith(QLatin1String("ppp")) && ni.flags().testFlag(QNetworkInterface::IsRunning))
+                iface = ni.name();
+        }
+    }
+    m_reachMonitor.start(iface);
+}
+
+void ClientController::onReachUpdated()
+{
+    const ReachMonitor::Reach old = std::exchange(m_reach, m_reachMonitor.reach());
+    if (m_reach != old) {
+        if (degraded()) {
+            m_log->appendGui(QStringLiteral("%1：%2").arg(stateText(), reachText()), LogParser::LevelError);
+            emit notify(stateText(), reachText());
+        } else if (m_reach == ReachMonitor::Reachable && old != ReachMonitor::Pending) {
+            m_log->appendGui(QStringLiteral("网络已恢复"));
+            emit notify(QStringLiteral("网络已恢复"), QStringLiteral("外网可以访问了"));
+        }
+        emit stateTextChanged();
+    }
+    emit reachChanged();
+}
+
+QString ClientController::reachText() const
+{
+    const ReachMonitor::Target &gw = m_reachMonitor.gateway();
+    if (m_reach == ReachMonitor::NoIntranet)
+        return QStringLiteral("网关 %1 没有响应，请检查网线另一端的交换机或路由器").arg(gw.ip);
+    if (m_reach == ReachMonitor::NoInternet) {
+        const QString text = QStringLiteral("%1 和 %2 都没有响应")
+                                 .arg(QLatin1String(ReachMonitor::PrimaryIp), QLatin1String(ReachMonitor::BackupIp));
+        return gw.status == ReachMonitor::Ok ? QStringLiteral("内网正常，但外网地址 %1").arg(text) : text;
+    }
+    return {};
+}
+
+static QString describeTarget(const ReachMonitor::Target &t)
+{
+    if (t.ip.isEmpty())
+        return {};
+    switch (t.status) {
+    case ReachMonitor::Unknown: return QStringLiteral("%1 · 检测中").arg(t.ip);
+    case ReachMonitor::Ok:
+        return t.ms < 0 ? t.ip : QStringLiteral("%1 · %2 ms").arg(t.ip).arg(t.ms, 0, 'f', t.ms < 10 ? 1 : 0);
+    case ReachMonitor::Fail:
+        return QStringLiteral("%1 · %2").arg(t.ip, t.replied ? QStringLiteral("无响应")
+                                                             : QStringLiteral("不回应 ping"));
+    }
+    return {};
+}
+
+QString ClientController::intranetText() const
+{
+    return describeTarget(m_reachMonitor.gateway());
+}
+
+QString ClientController::internetText() const
+{
+    return describeTarget(m_reachMonitor.internet());
+}
+
 // ---------------------------------------------------------------- 演示状态（截图）
 
 bool ClientController::applyDemoState(const QString &name)
@@ -1602,10 +1799,13 @@ bool ClientController::applyDemoState(const QString &name)
     static const QStringList known = { QStringLiteral("offline"), QStringLiteral("connecting"),
                                        QStringLiteral("online"), QStringLiteral("reconnecting"),
                                        QStringLiteral("waiting"), QStringLiteral("error"),
-                                       QStringLiteral("direct") };
+                                       QStringLiteral("direct"), QStringLiteral("nolink"),
+                                       QStringLiteral("nointernet"), QStringLiteral("nointranet") };
     if (!known.contains(name))
         return false;
 
+    m_linkTimer.stop(); // 演示状态与本机网络无关
+    m_reachMonitor.setProbe({}, 0, 0);
     resetSession();
     clearError();
     auto fillInfo = [this] {
@@ -1634,8 +1834,10 @@ bool ClientController::applyDemoState(const QString &name)
         log("8021X", 2, QStringLiteral("Server: Request MD5-Challenge."));
         setState(Authenticating);
         setDetail(QStringLiteral("正在进行 MD5 质询认证"));
-    } else if (name == QLatin1String("online")) {
+    } else if (name == QLatin1String("online") || name.startsWith(QLatin1String("nointer"))
+               || name.startsWith(QLatin1String("nointra"))) {
         fillInfo();
+        setActive(QStringLiteral("eth0"), QString());
         m_serverMessage = QStringLiteral("欢迎使用校园网");
         emit infoChanged();
         log("8021X", 2, QStringLiteral("Server: Success."));
@@ -1654,6 +1856,12 @@ bool ClientController::applyDemoState(const QString &name)
         emit retryCountChanged();
         setDetail(QStringLiteral("心跳正常 · 上次 %1").arg(m_lastHeartbeat.toString(QStringLiteral("HH:mm:ss"))));
         m_ticker.start();
+        using R = ReachMonitor;
+        const bool noNet = name != QLatin1String("online");
+        const bool noGw = name == QLatin1String("nointranet");
+        m_reachMonitor.preset({ QStringLiteral("10.9.0.1"), noGw ? R::Fail : R::Ok, 0.6, 0, true },
+                              { QLatin1String(R::PrimaryIp), noNet ? R::Fail : R::Ok, 23, 0, true },
+                              noGw ? R::NoIntranet : noNet ? R::NoInternet : R::Reachable);
     } else if (name == QLatin1String("reconnecting")) {
         fillInfo();
         log("8021X", 1, QStringLiteral("Error! No Response"));
@@ -1677,6 +1885,10 @@ bool ClientController::applyDemoState(const QString &name)
         setDetail(QStringLiteral("已通过“GeneralDHCP”联网，当前网络无需校园网认证"));
         m_onlineOffsetSecs = 65;
         m_ticker.start();
+    } else if (name == QLatin1String("nolink")) {
+        m_linkIface = QStringLiteral("eth0");
+        setActive(m_linkIface, QString());
+        enterLinkWait();
     } else if (name == QLatin1String("error")) {
         log("8021X", 1, QStringLiteral("Unable to create raw socket: Operation not permitted"));
         log("8021X", 1, QStringLiteral("Unable to initialize 802.1x socket."));

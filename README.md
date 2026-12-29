@@ -57,25 +57,25 @@ cd scutclient-gui
 # 命令行后端 → build/scutclient
 cmake -S . -B build && cmake --build build
 
-# 图形前端 → build-gui/scutclient-gui
-cmake -S gui -B build-gui && cmake --build build-gui -j2
-ctest --test-dir build-gui
+# 图形前端 → build-gui-Debug/scutclient-gui
+cmake -S gui -B build-gui-Debug -DCMAKE_BUILD_TYPE=Debug && cmake --build build-gui-Debug -j2
+ctest --test-dir build-gui-Debug
 ```
 
 发布用的单文件版本（后端内嵌）：
 
 ```bash
-cmake -S gui -B build-gui-release -DCMAKE_BUILD_TYPE=Release && cmake --build build-gui-release -j2
+cmake -S gui -B build-gui-Release -DCMAKE_BUILD_TYPE=Release && cmake --build build-gui-Release -j2
 ```
 
-只需复制 `build-gui-release/scutclient-gui`，目标机需装有[运行时依赖](#安装)，且 Qt 版本不低于编译时所用的版本。
+只需复制 `build-gui-Release/scutclient-gui`，目标机需装有[运行时依赖](#安装)，且 Qt 版本不低于编译时所用的版本。
 
 # 使用
 
 ## 图形界面
 
 ```bash
-build-gui/scutclient-gui
+build-gui-Debug/scutclient-gui
 ```
 
 在设置页填写账号和密码，选择身份（本科生每天 0:00 自动断开、6:00 自动重连；研究生全天不断网）后点击连接。

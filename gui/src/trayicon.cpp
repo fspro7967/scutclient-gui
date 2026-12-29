@@ -38,11 +38,12 @@ TrayIcon::TrayIcon(ClientController *client, QObject *parent)
         if (r == QSystemTrayIcon::Trigger)
             toggleWindow();
     });
-    connect(m_client, &ClientController::stateChanged, this, &TrayIcon::updateState);
     connect(m_client, &ClientController::runningChanged, this, &TrayIcon::updateState);
     connect(m_client, &ClientController::busyChanged, this, &TrayIcon::updateState);
     connect(m_client, &ClientController::detailTextChanged, this, &TrayIcon::updateTooltip);
     connect(m_client, &ClientController::infoChanged, this, &TrayIcon::updateTooltip);
+    connect(m_client, &ClientController::reachChanged, this, &TrayIcon::updateTooltip);
+    connect(m_client, &ClientController::stateTextChanged, this, &TrayIcon::updateState);
     connect(m_client, &ClientController::notify, this, [this](const QString &title, const QString &body) {
         m_tray->showMessage(title, body, QSystemTrayIcon::Information, 5000);
     });
@@ -109,6 +110,7 @@ QColor TrayIcon::colorForState(int state)
     case ClientController::Stopping:
         return QColor(0xf5, 0x9e, 0x0b); // 琥珀
     case ClientController::Error:
+    case ClientController::NoLink:
         return QColor(0xef, 0x44, 0x44); // 红
     default:
         return QColor(0x94, 0xa3, 0xb8); // 灰
@@ -155,7 +157,7 @@ void TrayIcon::updateState()
 {
     if (!m_tray)
         return;
-    m_tray->setIcon(makeIcon(colorForState(m_client->state())));
+    m_tray->setIcon(makeIcon(m_client->degraded() ? QColor(0xf5, 0x9e, 0x0b) : colorForState(m_client->state())));
     const bool running = m_client->running();
     m_connectAction->setEnabled(!running && !m_client->busy());
     m_disconnectAction->setEnabled(running);
@@ -169,7 +171,8 @@ void TrayIcon::updateTooltip()
     QString tip = QStringLiteral("scutclient · %1").arg(m_client->stateText());
     if (m_client->state() == ClientController::Online && !m_client->localIp().isEmpty())
         tip += QStringLiteral("\nIP：%1").arg(m_client->localIp());
-    if (!m_client->detailText().isEmpty())
-        tip += QLatin1Char('\n') + m_client->detailText();
+    const QString detail = m_client->degraded() ? m_client->reachText() : m_client->detailText();
+    if (!detail.isEmpty())
+        tip += QLatin1Char('\n') + detail;
     m_tray->setToolTip(tip);
 }

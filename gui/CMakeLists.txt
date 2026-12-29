@@ -1,7 +1,7 @@
 # scutclient Qt 图形前端（独立工程）
-#   cmake -S gui -B build-gui -DCMAKE_BUILD_TYPE=Release
-#   cmake --build build-gui -j
-#   ctest --test-dir build-gui --output-on-failure
+#   cmake -S gui -B build-gui-Release -DCMAKE_BUILD_TYPE=Release
+#   cmake --build build-gui-Release -j
+#   ctest --test-dir build-gui-Release --output-on-failure
 cmake_minimum_required(VERSION 3.21)
 
 project(scutclient-gui VERSION 4.1.0 LANGUAGES C CXX)
@@ -35,6 +35,7 @@ qt_add_library(scutclient-core STATIC
     src/capability.h src/capability.cpp
     src/nicselector.h src/nicselector.cpp
     src/netprofile.h src/netprofile.cpp
+    src/reachmonitor.h src/reachmonitor.cpp
 )
 target_include_directories(scutclient-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(scutclient-core PUBLIC Qt6::Core Qt6::Network)
@@ -152,6 +153,11 @@ qt_add_executable(tst_nicselector tests/tst_nicselector.cpp)
 target_link_libraries(tst_nicselector PRIVATE scutclient-core Qt6::Test)
 add_test(NAME tst_nicselector COMMAND tst_nicselector)
 set_tests_properties(tst_nicselector PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+qt_add_executable(tst_reachmonitor tests/tst_reachmonitor.cpp)
+target_link_libraries(tst_reachmonitor PRIVATE scutclient-core Qt6::Test)
+add_test(NAME tst_reachmonitor COMMAND tst_reachmonitor)
+set_tests_properties(tst_reachmonitor PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 if(SCUTCLIENT_HAVE_MOCK)
     qt_add_executable(tst_controller tests/tst_controller.cpp ${SCUTCLIENT_QML_CLASS_SOURCES})

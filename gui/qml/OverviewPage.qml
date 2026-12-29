@@ -12,6 +12,8 @@ Item {
     readonly property string kind: Theme.stateKind(Client.state)
 
     readonly property string headline: {
+        if (Client.degraded)
+            return Client.stateText
         switch (Client.state) {
         case Client.Online: return "已接入校园网"
         case Client.Direct: return "已联网"
@@ -22,10 +24,13 @@ Item {
         case Client.Waiting: return "当前时段不允许上网"
         case Client.Stopping: return "正在断开并下线"
         case Client.Error: return "没能连上校园网"
+        case Client.NoLink: return "网线已断开"
         default: return "尚未连接"
         }
     }
     readonly property string detail: {
+        if (Client.degraded)
+            return Client.reachText
         if (Client.detailText !== "")
             return Client.detailText
         if (Client.state === Client.Offline)
@@ -163,6 +168,39 @@ Item {
                                 font.pixelSize: Theme.fsBody
                                 elide: Text.ElideRight
                             }
+                            // 上线后定时 ping 的结果
+                            Text {
+                                visible: Client.intranetText !== ""
+                                text: "内网"
+                                color: Theme.textFaint
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fsSmall
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                visible: Client.intranetText !== ""
+                                text: Client.intranetText
+                                color: Theme.text
+                                font.family: Theme.monoFamily
+                                font.pixelSize: Theme.fsBody
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                visible: Client.internetText !== ""
+                                text: "外网"
+                                color: Theme.textFaint
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fsSmall
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                visible: Client.internetText !== ""
+                                text: Client.internetText
+                                color: Theme.text
+                                font.family: Theme.monoFamily
+                                font.pixelSize: Theme.fsBody
+                                elide: Text.ElideRight
+                            }
                         }
 
                         RowLayout {
@@ -202,7 +240,7 @@ Item {
             // ---------- 提示 ----------
             Banner {
                 Layout.fillWidth: true
-                visible: Client.errorText !== "" && Client.state !== Client.Online
+                visible: Client.errorText !== "" && Client.state !== Client.Online && Client.state !== Client.NoLink // 上方已说明
                 tone: Client.state === Client.Error ? Theme.danger : Theme.amber
                 title: page.errorInfo.title
                 body: Client.errorText.replace(/[。.]$/, "") + "。" + page.errorInfo.hint
