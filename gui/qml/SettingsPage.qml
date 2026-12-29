@@ -137,7 +137,7 @@ Item {
                     }
                     FormRow {
                         label: "记住密码"
-                        hint: "关闭后密码只保留到退出程序"
+                        //hint: "关闭后密码只保留到退出程序"
                         Item { Layout.fillWidth: true }
                         AppSwitch {
                             checked: AppSettings.rememberPassword
@@ -153,7 +153,7 @@ Item {
                     SectionHeader {
                         iconName: "ethernet"
                         title: "网络"
-                        description: "认证走有线网卡；服务器地址一般无需修改"
+                        description: "服务器地址一般无需修改"
                     }
                     FormRow {
                         label: "网卡"
@@ -249,7 +249,7 @@ Item {
 
                         FormRow {
                             label: "客户端版本"
-                            hint: "十六进制"
+                            //hint: "十六进制"
                             AppTextField {
                                 Layout.fillWidth: true
                                 mono: true
@@ -280,7 +280,7 @@ Item {
                         }
                         FormRow {
                             label: "上线后执行"
-                            hint: "认证成功后运行的命令"
+                            //hint: "认证成功后运行的命令"
                             AppTextField {
                                 Layout.fillWidth: true
                                 mono: true
@@ -335,7 +335,7 @@ Item {
                     }
                     FormRow {
                         label: "启动时自动连接"
-                        hint: "打开程序后立即开始认证"
+                        //hint: "打开程序后立即开始认证"
                         Item { Layout.fillWidth: true }
                         AppSwitch {
                             checked: AppSettings.autoConnect
@@ -344,7 +344,7 @@ Item {
                     }
                     FormRow {
                         label: "关闭到托盘"
-                        hint: Tray.available ? "关窗后在后台保持在线" : "当前桌面没有系统托盘"
+                        //hint: Tray.available ? "关窗后在后台保持在线" : "当前桌面没有系统托盘"
                         Item { Layout.fillWidth: true }
                         AppSwitch {
                             enabled: Tray.available
@@ -374,7 +374,7 @@ Item {
                     SectionHeader {
                         iconName: "code"
                         title: "开发者"
-                        description: "认证程序的位置与网络权限"
+                        //description: "认证程序的位置与网络权限"
                     }
                     FormRow {
                         label: "认证程序"
@@ -478,7 +478,7 @@ Item {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: page.issues.length > 0 ? page.issues.join("；") : "设置已保存，可以连接"
+                    text: page.issues.length > 0 ? page.issues.join("；") : "设置已保存"
                     color: page.issues.length > 0 ? Theme.text : Theme.textMuted
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fsSmall + 0.5

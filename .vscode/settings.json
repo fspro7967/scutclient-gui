@@ -1,0 +1,5 @@
+{
+  "cmake.sourceDirectory": "${workspaceFolder}/gui",
+  "cmake.buildDirectory": "${workspaceFolder}/build-gui-${buildType}",
+  "cmake.parallelJobs": 2
+}

@@ -959,7 +959,7 @@ void ClientController::handleEvent(const LogParser::ParsedEvent &ev)
     case EventKind::DrcomAliveResp:
     case EventKind::DrcomInfoResp:
         if (m_state == Online && m_heartbeatCount == 0)
-            setDetail(QStringLiteral("正在建立 Dr.com 会话"));
+            setDetail(QStringLiteral(" "));
         break;
 
     case EventKind::HeartbeatDone:

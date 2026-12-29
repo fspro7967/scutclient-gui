@@ -62,7 +62,7 @@ Item {
                     }
                 }
 
-                Text {
+                /*Text {
                     Layout.fillWidth: true
                     text: "通过有线网卡完成 802.1X 认证，并维持 Dr.com 心跳保持在线。"
                         + "这个窗口是认证程序的图形前端：负责保存账号、启动和停止认证、显示状态与日志；"
@@ -72,7 +72,7 @@ Item {
                     font.pixelSize: Theme.fsBody + 1
                     wrapMode: Text.Wrap
                     lineHeight: 1.35
-                }
+                }*/
 
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
 
