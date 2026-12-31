@@ -1,0 +1,116 @@
+name: Linux
+
+# 手动触发，或推送 v* 标签时运行。只编译和测试，成品在运行页面的 Artifacts 里，不会改动发布
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  DEBIAN_FRONTEND: noninteractive
+  LANG: C.UTF-8
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # 与发布版相同的系统；--privileged 供端到端测试创建网络命名空间和 veth
+    container:
+      image: ubuntu:26.04
+      options: --privileged
+    steps:
+      # iproute2 和 python3 供端到端测试使用，其余是 README 所列的编译依赖
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git build-essential cmake qt6-base-dev qt6-declarative-dev qt6-svg-dev \
+            iproute2 python3
+
+      - uses: actions/checkout@v4
+
+      - name: Build backend
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j "$(nproc)"
+
+      - name: Build GUI
+        run: |
+          cmake -S gui -B build-gui-Release -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-gui-Release -j "$(nproc)"
+
+      - name: Test
+        run: ctest --test-dir build-gui-Release --output-on-failure -j 4
+
+      # 真实后端 + 模拟的认证服务器
+      - name: End-to-end test
+        if: ${{ !cancelled() }}
+        run: gui/tools/e2e.sh --no-build --out e2e-logs
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-logs
+          path: |
+            e2e-logs
+            build-gui-Release/tst_*.log
+          if-no-files-found: ignore
+
+      - name: Collect
+        run: install -D build-gui-Release/scutclient-gui dist/scutclient-gui-linux-amd64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scutclient-gui-linux-amd64
+          path: dist
+          if-no-files-found: error
+
+  # 在只装了 README 所列运行时依赖的干净系统里启动成品，确认依赖齐全、各页面都能加载
+  smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: ubuntu:26.04
+    steps:
+      - name: Install runtime dependencies
+        run: |
+          apt-get update
+          apt-get install -y libqt6widgets6 libqt6quickcontrols2-6 qt6-svg-plugins \
+            qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-dialogs \
+            qml6-module-qtquick-effects qml6-module-qtquick-shapes pkexec libcap2-bin
+          apt-get install -y fonts-noto-cjk # 截图里的中文
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: scutclient-gui-linux-amd64
+
+      - name: Smoke test
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_FORCE_STDERR_LOGGING: '1'
+        run: |
+          chmod +x scutclient-gui-linux-amd64
+          mkdir shots
+          bad=0
+          for page in 0 1 2 3; do
+            timeout 60 ./scutclient-gui-linux-amd64 --screenshot "shots/$page.png" --page "$page" \
+              --state online --theme light 2>"shots/$page.txt" || { echo "page $page exited with $?"; bad=1; }
+            cat "shots/$page.txt"
+            [[ -s "shots/$page.png" ]] || { echo "page $page has no screenshot"; bad=1; }
+            if grep -qE 'qrc:.*(Error|not defined|unavailable|not installed)|is not installed' "shots/$page.txt"; then bad=1; fi
+          done
+          exit "$bad"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: screenshots-linux
+          path: shots
+          if-no-files-found: ignore

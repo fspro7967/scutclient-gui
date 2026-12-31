@@ -88,6 +88,8 @@ cmake -S gui -B build-gui-Release -DCMAKE_BUILD_TYPE=Release && cmake --build bu
 
 只需复制 `build-gui-Release/scutclient-gui`，目标机需装有[运行时依赖](#安装linux)，且 Qt 版本不低于编译时所用的版本。
 
+也可以在 GitHub 的 Actions 页面手动运行 “Linux” 工作流，由云端在 Ubuntu 26.04 上编译并测试。
+
 # 编译（Windows）
 
 需要 Visual Studio 2022（C++ 桌面开发）和 Qt ≥ 6.5 的 MSVC 版本，在“x64 Native Tools”终端里运行：
