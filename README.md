@@ -1,10 +1,10 @@
 scutclient-gui
 =================
 
-华南理工大学 Dr.com(X) 校园网认证客户端（Linux 桌面版）。
+华南理工大学 Dr.com(X) 校园网认证客户端，支持 Linux 和 Windows 10/11（Windows 版仍在测试：后端已在 Windows 10 虚拟机里对模拟服务端验证，尚未在校园网上验证）。
 
 本仓库 fork 自 [scutclient/scutclient](https://github.com/scutclient/scutclient)，在原 C 命令行客户端的基础上增加了
-Qt 6 / QML 图形界面，并去掉了 OpenWrt 打包相关内容，专注于 Linux 桌面使用。
+Qt 6 / QML 图形界面，并去掉了 OpenWrt 打包相关内容，专注于桌面使用。
 
 - `src/`：C 编写的认证后端 `scutclient`（802.1X + Dr.com UDP 心跳），可单独在命令行使用。
 - `gui/`：图形前端 `scutclient-gui`，把后端作为子进程启动并解析其日志驱动界面；支持托盘、日志查看、
@@ -20,7 +20,7 @@ Qt 6 / QML 图形界面，并去掉了 OpenWrt 打包相关内容，专注于 Li
 
 产出十分完美。不计依赖库的情况下，体积也比官方客户端要小（在此再度鞭尸DrCom）
 
-# 安装
+# 安装（Linux）
 
 从 [Releases](https://github.com/fspro7967/scutclient-gui/releases/latest) 下载 `scutclient-gui-linux-amd64`。
 发布版在 Ubuntu 26.04 上构建，需要 Qt ≥ 6.10；系统自带的 Qt 较旧时请自行[编译](#编译)。
@@ -40,7 +40,28 @@ chmod +x scutclient-gui-linux-amd64
 ./scutclient-gui-linux-amd64
 ```
 
-# 编译
+# Windows
+
+- 收发认证报文用的是系统自带的 Ndisuio 驱动，不需要安装 Npcap 或 WinPcap。这个驱动只对管理员开放，
+  所以每次启动都会弹出用户账户控制（UAC）窗口。
+- 程序沿用网卡当前的 IP 设置，不会修改。校园网需要静态 IP 时，请先在系统的网络设置里填好。
+- 使用前请退出官方 Dr.com 客户端，两者会争用网卡和 UDP 61440 端口。
+- 程序没有代码签名，首次运行时 SmartScreen 可能会拦截。
+- 只在 Windows 10 22H2 上验证过，Windows 11 尚未验证。
+
+编译需要 Visual Studio 2022（C++ 桌面开发）和 Qt ≥ 6.5 的 MSVC 版本，在“x64 Native Tools”终端里运行：
+
+```bat
+cmake -S gui -B build-gui-Release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=C:\Qt\6.8.3\msvc2022_64
+cmake --build build-gui-Release
+cmake --install build-gui-Release --prefix dist
+```
+
+`dist\bin` 就是可以直接运行和打包的目录。也可以在 GitHub 的 Actions 页面手动运行 “Windows” 工作流，由云端编译。
+
+命令行后端可以单独编译（MSVC 或 MinGW-w64），`--iface` 填网卡名称（如 `以太网`）或 GUID，需在管理员终端里运行。
+
+# 编译（Linux）
 
 除上面的运行时依赖外，还需要安装编译依赖（Qt ≥ 6.5）：
 
@@ -68,7 +89,7 @@ ctest --test-dir build-gui-Debug
 cmake -S gui -B build-gui-Release -DCMAKE_BUILD_TYPE=Release && cmake --build build-gui-Release -j2
 ```
 
-只需复制 `build-gui-Release/scutclient-gui`，目标机需装有[运行时依赖](#安装)，且 Qt 版本不低于编译时所用的版本。
+只需复制 `build-gui-Release/scutclient-gui`，目标机需装有[运行时依赖](#安装linux)，且 Qt 版本不低于编译时所用的版本。
 
 # 使用
 

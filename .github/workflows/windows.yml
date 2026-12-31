@@ -1,0 +1,59 @@
+name: Windows
+
+# 手动触发只对已合并到默认分支的工作流有效，所以合并前靠推送移植分支触发
+on:
+  workflow_dispatch:
+  push:
+    branches: ['feature/windows-port']
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          cache: true
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure
+        run: cmake -S gui -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -j 4
+
+      - name: Package
+        shell: pwsh
+        run: |
+          cmake --install build --prefix dist
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($f in 'scutclient-gui.exe', 'scutclient.exe', 'Qt6Quick.dll') {
+            if (-not (Test-Path "dist/bin/$f")) { throw "missing $f" }
+          }
+          # 没有这个声明，后端就打不开驱动
+          if (-not (Select-String -Path dist/bin/scutclient-gui.exe -Pattern 'requireAdministrator' -SimpleMatch -Quiet)) {
+            throw 'scutclient-gui.exe does not request administrator rights'
+          }
+          cl /nologo /utf-8 /O2 /D_CRT_SECURE_NO_WARNINGS tools/win/ndisuio_probe.c /Fe:dist/bin/ndisuio_probe.exe /link iphlpapi.lib ws2_32.lib advapi32.lib
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scutclient-gui-windows-x64
+          path: dist
+          if-no-files-found: error
