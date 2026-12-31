@@ -202,8 +202,12 @@ QList<Iface> interfaces()
 
 QString displayName(const QString &iface)
 {
+    // 网卡被禁用、拔出或重置期间查不到，沿用上次的名称，不把 GUID 显示给用户
+    static QHash<QString, QString> known; // 只在主线程使用
     const QString name = findAdapter(iface).iface.displayName;
-    return name.isEmpty() ? iface : name;
+    if (!name.isEmpty())
+        known.insert(iface, name);
+    return known.value(iface, iface);
 }
 
 bool hasLink(const QString &iface)
