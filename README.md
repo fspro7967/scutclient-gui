@@ -44,9 +44,8 @@ chmod +x scutclient-gui-linux-amd64
 
 支持 64 位 Windows 10 / 11，不需要安装 Npcap、WinPcap 或其他运行库。
 
-1. 下载成品：Windows 版还没有放到 Releases，暂时从
-   [Actions](https://github.com/fspro7967/scutclient-gui/actions/workflows/windows.yml) 里最近一次成功的运行下载
-   `scutclient-gui-windows-x64`（需要登录 GitHub）。
+1. 从 [Releases](https://github.com/fspro7967/scutclient-gui/releases/latest) 下载
+   `scutclient-gui-windows-x64.zip`（4.3.0 起提供）。
 2. 解压整个文件夹，运行 `bin\scutclient-gui.exe`。不能只复制这一个文件。
 3. 每次启动都会弹出用户账户控制（UAC）窗口：收发认证报文用的是系统自带的 Ndisuio 驱动，它只对管理员开放。
    程序没有代码签名，发布者会显示为“未知”，首次运行时 SmartScreen 也可能拦截。
