@@ -197,10 +197,13 @@ if(WIN32)
     target_link_options(scutclient-gui PRIVATE "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
 
     install(TARGETS scutclient-gui scutclient-backend RUNTIME DESTINATION bin)
+    # 直接附带 VC++ 运行库，用户不必另行安装（windeployqt 只会附带它的安装程序）
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION bin)
+    include(InstallRequiredSystemLibraries)
     install(FILES "${SCUTCLIENT_SOURCE_DIR}/COPYING" DESTINATION bin RENAME LICENSE.txt)
     set(_deploy_options "")
     if(Qt6_VERSION VERSION_GREATER_EQUAL 6.7) # 界面文案不用 Qt 的翻译；系统自带的 D3D 足够，不需要软件 OpenGL
-        set(_deploy_options DEPLOY_TOOL_OPTIONS --no-translations --no-opengl-sw)
+        set(_deploy_options DEPLOY_TOOL_OPTIONS --no-translations --no-opengl-sw --no-compiler-runtime)
     endif()
     qt_generate_deploy_qml_app_script(TARGET scutclient-gui OUTPUT_SCRIPT _deploy_script
         NO_UNSUPPORTED_PLATFORM_ERROR ${_deploy_options})

@@ -1,7 +1,7 @@
 scutclient-gui
 =================
 
-华南理工大学 Dr.com(X) 校园网认证客户端，支持 Linux 和 Windows 10/11（Windows 版仍在测试：后端已在 Windows 10 虚拟机里对模拟服务端验证，尚未在校园网上验证）。
+华南理工大学 Dr.com(X) 校园网认证客户端，支持 Linux 和 Windows 10/11（Windows 版仍在测试，已在 Windows 10 上接校园网验证登录、断线重连和下线）。
 
 本仓库 fork 自 [scutclient/scutclient](https://github.com/scutclient/scutclient)，在原 C 命令行客户端的基础上增加了
 Qt 6 / QML 图形界面，并去掉了 OpenWrt 打包相关内容，专注于桌面使用。

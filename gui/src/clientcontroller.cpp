@@ -1241,6 +1241,11 @@ void ClientController::settleError()
             enterLinkWait();
             return;
         }
+        // 网卡已经恢复（如睡眠唤醒时被系统重置），稍后重新认证
+        if (!m_linkRecovery) {
+            m_linkRecovery = true;
+            m_retriesLeft = MaxRetries;
+        }
     }
     if (scheduleRetry())
         return;

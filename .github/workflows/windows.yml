@@ -54,7 +54,7 @@ jobs:
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "dist/qml/QtQuick/Controls/$s"
             Remove-Item -Force -ErrorAction SilentlyContinue "dist/bin/Qt6QuickControls2$s*.dll"
           }
-          foreach ($f in 'scutclient-gui.exe', 'scutclient.exe', 'Qt6Quick.dll') {
+          foreach ($f in 'scutclient-gui.exe', 'scutclient.exe', 'Qt6Quick.dll', 'vcruntime140_1.dll', 'msvcp140.dll') {
             if (-not (Test-Path "dist/bin/$f")) { throw "missing $f" }
           }
           # 没有这个声明，后端就打不开驱动

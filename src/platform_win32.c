@@ -401,6 +401,13 @@ int plat_eapol_send(const uint8_t *data, int len) {
 	return (int) n;
 }
 
+/* 读取只在网卡被禁用、拔出或重置（如睡眠唤醒）时失败。GUI 按这条文本识别并自动重连 */
+static int adapter_gone(void) {
+	snprintf(error_text, sizeof(error_text), "No such device");
+	read_pending = 0;
+	return -1;
+}
+
 /* 取回已完成的读取并立即发起下一个。返回 1 有报文可取，0 没有，-1 出错。
  * 不是发给本机的报文在这里丢弃，否则会提前结束等待 */
 static int poll_eapol(void) {
@@ -408,18 +415,14 @@ static int poll_eapol(void) {
 		DWORD n = 0;
 		if (!read_pending) {
 			if (!ReadFile(eapol, read_buf, sizeof(read_buf), NULL, &read_ov)
-					&& GetLastError() != ERROR_IO_PENDING) {
-				set_error(GetLastError());
-				return -1;
-			}
+					&& GetLastError() != ERROR_IO_PENDING)
+				return adapter_gone();
 			read_pending = 1;
 		}
 		if (!GetOverlappedResult(eapol, &read_ov, &n, FALSE)) {
 			if (GetLastError() == ERROR_IO_INCOMPLETE)
 				return 0;
-			set_error(GetLastError());
-			read_pending = 0;
-			return -1;
+			return adapter_gone();
 		}
 		read_pending = 0;
 		if (n >= 14 && memcmp(read_buf, own_mac, 6) == 0) {

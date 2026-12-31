@@ -116,6 +116,7 @@ private slots:
     void linkGlitchIgnored();
     void linkLostWhileDirect();
     void linkLostSeenByBackendFirst();
+    void linkAdapterReset();
     void linkRetriesUntilNetworkReady();
     void linkWaitCanBeCancelled();
     void linkWaitYieldsToCurfew();
@@ -180,7 +181,7 @@ void TestController::init()
         "profileDialsLast", "profileAllSilentRestoresOnStop", "profileActivationFails",
         "profileStopWhileActivating", "profileRestoresOtherNic", "profileNoDialAfterCurfew",
         "profileDirectDropped", "profileUntouchedWhenDisabled", "linkLostWhileOnline", "linkGlitchIgnored",
-        "linkLostWhileDirect", "linkLostSeenByBackendFirst", "linkRetriesUntilNetworkReady",
+        "linkLostWhileDirect", "linkLostSeenByBackendFirst", "linkAdapterReset", "linkRetriesUntilNetworkReady",
         "linkWaitCanBeCancelled", "linkWaitYieldsToCurfew", "reachDegradesAndRecovers", "reachStopsWithLink",
         "connectAsksForPrivilege", "connectPrivilegeDenied", "connectPrivilegeCancelledByStop",
         "autoStartNeverAsksForPrivilege",
@@ -1064,6 +1065,7 @@ say 8021X INF "Client: Multcast Start."
 say 8021X INF "Received the first request."
 say 8021X INF "Server: Success."
 while true; do
+  [ -e "$D/reset" ] && { rm "$D/reset"; say "ALL  " ERROR "select socket failed: No such device"; say "ALL  " ERROR Exit.; exit 0; }
   [ -e "$D/drop" ] && { rm "$D/drop"; say "INIT " ERROR "eth0 link down. Please check it."; exit 1; }
   sleep 0.05
 done
@@ -1140,6 +1142,20 @@ void TestController::linkLostSeenByBackendFirst()
     QVERIFY2(!m_states.contains(State::Error), qPrintable(describe(m_states)));
     m_linkUp = true;
     QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+}
+
+void TestController::linkAdapterReset()
+{
+    // 网卡被重置又立刻恢复（如睡眠唤醒）：后端退出时网线是好的，也要自动重连
+    useLink();
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    writeScript(QStringLiteral("reset"), "");
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->waitUntil(), QStringLiteral("12:00:10"), StepTimeout);
+    QCOMPARE(m_client->state(), State::Waiting);
+    setTime(12, 0, 10);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    QVERIFY2(!m_states.contains(State::Error), qPrintable(describe(m_states)));
 }
 
 void TestController::linkRetriesUntilNetworkReady()
