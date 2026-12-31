@@ -21,6 +21,7 @@ struct Nic
     bool isWireless = false;
     bool isVirtual = false;
     bool routesToServer = false; // 系统会经由它访问认证服务器
+    bool isExcluded = false;     // 系统已判定不可能是校园网口（虚拟网卡、手机共享网络等，用于 Windows）
 };
 
 struct Hints

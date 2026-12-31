@@ -1,7 +1,7 @@
 /*
  * mock_scutclient — 假的 scutclient 后端，供 GUI 开发与自动化测试使用。
  *
- * 纯 C++17 + POSIX，不依赖 Qt。命令行选项与真实后端 (src/main.c) 完全一致
+ * 纯 C++17，不依赖 Qt，可在 Linux 和 Windows 上编译。命令行选项与真实后端 (src/main.c) 完全一致
  * (同一套 getopt_long 定义)，stdout 日志格式与 src/tracelog.c 逐字节一致：
  *   [YYYY-MM-DD HH:MM:SS][TYPE ][LVL]:[message]
  * 与真实后端不同：不写 /tmp/scutclient.log，也不碰任何网络。
@@ -12,14 +12,17 @@
  *   SCUTCLIENT_MOCK_HEARTBEAT  心跳周期秒数(可为小数)，默认 12
  *   SCUTCLIENT_MOCK_FAST=1     所有协议/步骤延时缩短为 1/10（不影响心跳周期）
  *
- * 信号：SIGTERM/SIGINT 只置标志；所有等待都切成短片段并检查该标志，
+ * 结束请求：Linux 为 SIGTERM/SIGINT，Windows 为 stdin 关闭（设置了 SCUTCLIENT_STDIN_STOP 时）。只置标志；所有等待都切成短片段并检查该标志，
  * 一旦置位即打印 "Exiting..." → "Client: Send Logoff." → "Logged off." 后 exit(0)。
  *
- * 编译：g++ -std=c++17 -Wall -Wextra -O2 -o mock_scutclient mock_scutclient.cpp
+ * 编译：g++ -std=c++17 -Wall -Wextra -O2 -I../../src -o mock_scutclient mock_scutclient.cpp
  */
 
-#include <arpa/inet.h>
+#include "platform.h" // 只用其中的系统头文件与兼容宏，不链接 src/platform_*.c
+
+#include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdarg>
 #include <cstdint>
@@ -27,13 +30,16 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <getopt.h>
-#include <net/if.h>
-#include <netinet/in.h>
 #include <string>
-#include <sys/prctl.h>
-#include <unistd.h>
+#include <thread>
 #include <vector>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#else
+#include <sys/prctl.h>
+#endif
 
 namespace {
 
@@ -47,7 +53,9 @@ const char *const kTypeText[] = {"ALL", "INIT", "8021X", "DRCOM"};
 
 int cloglev = INF;
 
+#ifdef __GNUC__
 __attribute__((format(printf, 3, 4)))
+#endif
 void LogWrite(LogType type, LogLevel level, const char *fmt, ...) {
     if (level > cloglev)
         return;
@@ -60,6 +68,7 @@ void LogWrite(LogType type, LogLevel level, const char *fmt, ...) {
     vprintf(fmt, args);
     va_end(args);
     printf("]\n");
+    fflush(stdout);
 }
 
 // ---------------------------------------------------------------- packet dump (src/functions.c)
@@ -103,11 +112,11 @@ const char *UserName = nullptr;
 const char *Password = nullptr;
 const char *OnlineHookCmd = nullptr;
 const char *OfflineHookCmd = nullptr;
-char DeviceName[IFNAMSIZ] = "eth0";
+char DeviceName[IFNAME_MAX] = "eth0";
 char HostName[33];
 struct in_addr udpserver_ipaddr;
 struct in_addr dns_ipaddr;
-uint8_t a_hour = 255, a_minute = 255;
+unsigned int a_hour = 255, a_minute = 255;
 bool timeNotAllowed = false;
 
 const char *const kServerAddr = "202.38.210.131";
@@ -124,9 +133,11 @@ double timeScale = 1.0;      // FAST 模式 0.1
 double heartbeatSecs = 12.0; // 心跳周期
 
 // ---------------------------------------------------------------- signals
-volatile sig_atomic_t g_term = 0;
+std::atomic<bool> g_term{false}; // 无锁，可在信号处理函数里写
 
-void onSignal(int) { g_term = 1; }
+#ifndef _WIN32
+void onSignal(int) { g_term = true; }
+#endif
 
 void Logoff(bool serverResponds);
 
@@ -143,28 +154,29 @@ void CheckTerm() {
         HandleTerm();
 }
 
-// 可中断睡眠：按 timeScale 缩放（scaled=false 时不缩放），每 20ms 检查一次终止标志
-void Sleep(double secs, bool scaled = true) {
+void SleepFor(double secs) {
+    std::this_thread::sleep_for(std::chrono::duration<double>(secs));
+}
+
+// 可中断等待：按 timeScale 缩放（scaled=false 时不缩放），每 20ms 检查一次终止标志
+void Wait(double secs, bool scaled = true) {
     if (scaled)
         secs *= timeScale;
-    CheckTerm();
-    struct timespec start;
-    clock_gettime(CLOCK_MONOTONIC, &start);
+    const auto start = std::chrono::steady_clock::now();
     for (;;) {
-        struct timespec now;
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        double elapsed = double(now.tv_sec - start.tv_sec) + double(now.tv_nsec - start.tv_nsec) / 1e9;
-        double left = secs - elapsed;
+        CheckTerm();
+        const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+        const double left = secs - elapsed.count();
         if (left <= 0)
             break;
-        double chunk = left < 0.02 ? left : 0.02;
-        struct timespec ts;
-        ts.tv_sec = time_t(chunk);
-        ts.tv_nsec = long((chunk - double(ts.tv_sec)) * 1e9);
-        nanosleep(&ts, nullptr);
-        CheckTerm();
+        SleepFor(left < 0.02 ? left : 0.02);
     }
-    CheckTerm();
+}
+
+void RunHook(const char *cmd) {
+    if (system(cmd) == -1) {
+        // 与真实后端一样不影响认证
+    }
 }
 
 // ---------------------------------------------------------------- fake packets
@@ -200,7 +212,7 @@ void SentUdp(size_t len, std::initializer_list<uint8_t> head) { PrintHex(DRCOM, 
 void RecvUdp(size_t len, std::initializer_list<uint8_t> head) { PrintHex(DRCOM, "Packet received", UdpPkt(len, head)); }
 
 // 步骤间隔（网络往返），FAST 模式下缩短
-void Step() { Sleep(0.25); }
+void Step() { Wait(0.25); }
 
 // ---------------------------------------------------------------- protocol emulation (src/auth.c)
 // auth_8021x_Logoff：发送两次 Logoff；服务器每次都回 EAP Failure，于是打印两次 Logged off.
@@ -210,9 +222,8 @@ void Logoff(bool serverResponds) {
     for (int i = 0; i < 2; i++) {
         LogWrite(DOT1X, DEBUG, "Sending logoff packet.");
         Sent8021x(EthFrame(kMulticast, kFakeMac, 96, {0x01, 0x02, 0x00, 0x00}, 0xa5));
-        // 这里不用 Sleep()：终止流程中也会调用本函数，不能递归处理终止标志
-        struct timespec ts = {0, long((serverResponds ? 0.05 : 0.5) * timeScale * 1e9)};
-        nanosleep(&ts, nullptr);
+        // 这里不用 Wait()：终止流程中也会调用本函数，不能递归处理终止标志
+        SleepFor((serverResponds ? 0.05 : 0.5) * timeScale);
         if (serverResponds) {
             Recv8021x(4, 0, 0);
             LogWrite(DOT1X, INF, "Logged off.");
@@ -237,20 +248,20 @@ void SendStart(bool multicast) {
 
 // 一次完整的 Dr.com UDP 心跳往返（从收到 RESPONSE_FOR_ALIVE 开始）
 void DrcomAliveExchange(uint8_t &pktId) {
-    Sleep(0.05);
+    Wait(0.05);
     RecvUdp(16, {0x07, pktId, 0x10, 0x00, 0x02});
-    Sleep(1); // Drcom_UDP_Handler 收到 RESPONSE_FOR_ALIVE 后 sleep(1)
+    Wait(1); // Drcom_UDP_Handler 收到 RESPONSE_FOR_ALIVE 后 sleep(1)
     LogWrite(DRCOM, INF, "Server: MISC_RESPONSE_FOR_ALIVE. Send MISC_INFO.");
     SentUdp(244, {0x07, 0x01, 0xf4, 0x00, 0x03, uint8_t(strlen(UserName))});
-    Sleep(0.05);
+    Wait(0.05);
     RecvUdp(48, {0x07, 0x01, 0x30, 0x00, 0x04});
     LogWrite(DRCOM, INF, "Server: MISC_RESPONSE_INFO. Send MISC_HEART_BEAT_01.");
     SentUdp(40, {0x07, pktId++, 0x28, 0x00, 0x0b, 0x01, 0xdc, 0x02});
-    Sleep(0.05);
+    Wait(0.05);
     RecvUdp(40, {0x07, pktId, 0x28, 0x00, 0x0b, 0x02});
     LogWrite(DRCOM, INF, "Server: MISC_HEART_BEAT_02. Send MISC_HEART_BEAT_03.");
     SentUdp(40, {0x07, pktId++, 0x28, 0x00, 0x0b, 0x03, 0xdc, 0x02});
-    Sleep(0.05);
+    Wait(0.05);
     RecvUdp(40, {0x07, pktId, 0x28, 0x00, 0x0b, 0x04});
     LogWrite(DRCOM, INF, "Server: MISC_HEART_BEAT_04. Waiting next heart beat cycle.");
 }
@@ -275,7 +286,7 @@ int Authentication(bool logoffOnly) {
     if (logoffOnly)
         return 0;
     if (responds)
-        Sleep(2); // 收到 EAP Failure，等待 2 秒再发送 EAPOL Start
+        Wait(2); // 收到 EAP Failure，等待 2 秒再发送 EAPOL Start
     PrintIfInfo();
 
     // loginToGetServerMAC
@@ -283,11 +294,11 @@ int Authentication(bool logoffOnly) {
     if (!responds) {
         bool multicast = true;
         for (int times = 3; times > 0; times--) {
-            Sleep(1);
+            Wait(1);
             multicast = !multicast;
             SendStart(multicast);
         }
-        Sleep(1);
+        Wait(1);
         LogWrite(DOT1X, ERROR, "Error! No Response");
         Logoff(false);
         return kNetUnreach;
@@ -337,27 +348,25 @@ int Authentication(bool logoffOnly) {
 
     Recv8021x(3, eapId, 0);
     LogWrite(DOT1X, INF, "Server: Success.");
-    Sleep(1); // sleep(AUTH_8021X_RECV_DELAY)
+    Wait(1); // sleep(AUTH_8021X_RECV_DELAY)
     if (OnlineHookCmd) {
-        if (system(OnlineHookCmd) == -1) {
-            // 与真实后端一样忽略返回值
-        }
+        RunHook(OnlineHookCmd);
     }
     uint8_t pktId = 0;
     SentUdp(8, {0x07, 0x00, 0x08, 0x00, 0x01});
     DrcomAliveExchange(pktId);
 
-    Sleep(0.3);
+    Wait(0.3);
     RecvUdp(64, {0x4d, 0x38});
     LogWrite(DRCOM, INF, "%s%s", "Server: Server Information: ", "欢迎使用校园网");
 
     int heartbeats = 0;
     for (;;) {
-        Sleep(heartbeatSecs, false);
+        Wait(heartbeatSecs, false);
         LogWrite(DRCOM, INF, "Client: Send alive heartbeat.");
         SentUdp(38, {0xff});
         if (scenario == Scenario::Flaky && heartbeats >= 1) { // 第 2 次 alive heartbeat 无响应（同 fake_server 默认）
-            Sleep(3); // DRCOM_UDP_HEARTBEAT_TIMEOUT
+            Wait(3); // DRCOM_UDP_HEARTBEAT_TIMEOUT
             LogWrite(DRCOM, ERROR, "Client: No response to last heartbeat.");
             Logoff(true);
             return 1;
@@ -416,10 +425,50 @@ Scenario ParseScenario(const char *s) {
     return Scenario::Success;
 }
 
+// 与 src/platform_*.c 的 plat_init / plat_install_stop 对应
+void InitPlatform() {
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+#else
+    signal(SIGPIPE, SIG_IGN); // GUI 消失后写 stdout 不致命
+#endif
+}
+
+void InstallStop() {
+#ifdef _WIN32
+    if (const char *v = getenv("SCUTCLIENT_STDIN_STOP"); v && v[0]) {
+        const HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+        SetHandleInformation(in, HANDLE_FLAG_INHERIT, 0); // hook 子进程不能碰正在读取的管道
+        std::thread([in] {
+            char buf[64];
+            DWORD n;
+            while (ReadFile(in, buf, sizeof(buf), &n, nullptr) && n > 0) {
+            }
+            g_term = true;
+        }).detach();
+    }
+#else
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = &onSignal;
+    sigfillset(&sa.sa_mask);
+    sigaction(SIGTERM, &sa, nullptr);
+    sigaction(SIGINT, &sa, nullptr);
+
+    if (const char *pp = getenv("SCUTCLIENT_PARENT_PID"); pp && pp[0]) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (getppid() != pid_t(atoi(pp)))
+            raise(SIGTERM);
+    }
+#endif
+}
+
 } // namespace
 
 int main(int argc, char *argv[]) {
-    setvbuf(stdout, nullptr, _IOLBF, 0);
+    InitPlatform();
 
     scenario = ParseScenario(getenv("SCUTCLIENT_MOCK_SCENARIO"));
     if (const char *f = getenv("SCUTCLIENT_MOCK_FAST"); f && *f && strcmp(f, "0") != 0)
@@ -445,8 +494,7 @@ int main(int argc, char *argv[]) {
         case 'E': OnlineHookCmd = optarg; break;
         case 'Q': OfflineHookCmd = optarg; break;
         case 'i':
-            strncpy(DeviceName, optarg, IFNAMSIZ - 1);
-            DeviceName[IFNAMSIZ - 1] = 0;
+            snprintf(DeviceName, sizeof(DeviceName), "%s", optarg);
             break;
         case 'n':
             if (!inet_aton(optarg, &dns_ipaddr)) {
@@ -455,8 +503,7 @@ int main(int argc, char *argv[]) {
             }
             break;
         case 'H':
-            strncpy(HostName, optarg, 32);
-            HostName[32] = 0;
+            snprintf(HostName, sizeof(HostName), "%s", optarg);
             break;
         case 's':
             if (!inet_aton(optarg, &udpserver_ipaddr)) {
@@ -465,7 +512,7 @@ int main(int argc, char *argv[]) {
             }
             break;
         case 'T':
-            if ((sscanf(optarg, "%hhu:%hhu", &a_hour, &a_minute) != 2) || (a_hour >= 24) || (a_minute >= 60)) {
+            if ((sscanf(optarg, "%u:%u", &a_hour, &a_minute) != 2) || (a_hour >= 24) || (a_minute >= 60)) {
                 LogWrite(INIT, ERROR, "Time invalid!");
                 exit(-1);
             }
@@ -509,19 +556,7 @@ int main(int argc, char *argv[]) {
     if (dns_ipaddr.s_addr == 0)
         inet_aton(kDnsAddr, &dns_ipaddr);
 
-    struct sigaction sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = &onSignal;
-    sigfillset(&sa.sa_mask);
-    sigaction(SIGTERM, &sa, nullptr);
-    sigaction(SIGINT, &sa, nullptr);
-    signal(SIGPIPE, SIG_IGN); // 与真实后端一致：GUI 消失后写 stdout 不致命
-
-    if (const char *pp = getenv("SCUTCLIENT_PARENT_PID"); pp && pp[0]) {
-        prctl(PR_SET_PDEATHSIG, SIGTERM);
-        if (getppid() != pid_t(atoi(pp)))
-            raise(SIGTERM);
-    }
+    InstallStop();
 
     unsigned int retry_time = 1;
     while (true) {
@@ -531,14 +566,14 @@ int main(int argc, char *argv[]) {
             LogWrite(ALL, INF, "Restart authentication.");
         } else if (ret == kNetUnreach) {
             LogWrite(ALL, INF, "Retry in %d secs.", retry_time);
-            Sleep(retry_time);
+            Wait(retry_time);
             if (retry_time <= 256)
                 retry_time *= 2;
         } else if (timeNotAllowed && scenario == Scenario::NetTime) {
             // 真实后端仅在指定了 --net-time 时等待；mock 未指定时默认 06:10，便于演示
             timeNotAllowed = false;
-            int hour = a_minute < 60 ? a_hour : 6;
-            int minute = a_minute < 60 ? a_minute : 10;
+            int hour = a_minute < 60 ? int(a_hour) : 6;
+            int minute = a_minute < 60 ? int(a_minute) : 10;
             time_t ctime = time(nullptr);
             struct tm *cltime = localtime(&ctime);
             int nowMin = cltime->tm_hour * 60 + cltime->tm_min;
@@ -547,10 +582,9 @@ int main(int argc, char *argv[]) {
                 target += 24 * 60; // mock：已过点则等到次日
             LogWrite(ALL, INF, "Waiting till %02d:%02d. Have a good sleep...", hour, minute);
             if (OfflineHookCmd) {
-                if (system(OfflineHookCmd) == -1) {
-                }
+                RunHook(OfflineHookCmd);
             }
-            Sleep(double((target - nowMin) * 60 - cltime->tm_sec));
+            Wait(double((target - nowMin) * 60 - cltime->tm_sec));
         } else {
             break;
         }

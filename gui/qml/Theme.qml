@@ -14,6 +14,9 @@ QtObject {
     readonly property bool dark: mode === "dark"
                                  || (mode !== "light" && Qt.styleHints.colorScheme === Qt.ColorScheme.Dark)
 
+    // 界面文案随系统不同之处（权限、命令的执行方式等）
+    readonly property bool windows: Qt.platform.os === "windows"
+
     // ---------- 字体 ----------
     readonly property var _families: Qt.fontFamilies()
     function _pick(list, fallback) {
@@ -23,9 +26,10 @@ QtObject {
         return fallback
     }
     readonly property string fontFamily: _pick(["HarmonyOS Sans SC", "Noto Sans CJK SC", "Source Han Sans SC",
-                                                "Noto Sans SC", "WenQuanYi Micro Hei"], Qt.application.font.family)
+                                                "Noto Sans SC", "WenQuanYi Micro Hei", "Microsoft YaHei UI"],
+                                               Qt.application.font.family)
     readonly property string monoFamily: _pick(["JetBrains Mono", "Cascadia Mono", "Noto Sans Mono",
-                                                "DejaVu Sans Mono"], "monospace")
+                                                "DejaVu Sans Mono", "Consolas"], "monospace")
 
     readonly property int fsCaption: 11
     readonly property int fsSmall: 12

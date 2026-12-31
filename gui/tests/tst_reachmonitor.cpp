@@ -58,6 +58,11 @@ private:
 
 void TestReachMonitor::init()
 {
+#ifdef Q_OS_WIN
+    // 其余用例靠 PATH 里的假 ping 脚本；Windows 直接调用系统的 ICMP 接口
+    if (!QByteArray(QTest::currentTestFunction()).startsWith("parse"))
+        QSKIP("needs a fake ping script");
+#endif
     for (const QString &f : QDir(m_tmp.path()).entryList(QDir::Files))
         QFile::remove(m_tmp.filePath(f));
     QFile f(m_tmp.filePath(QStringLiteral("ping")));

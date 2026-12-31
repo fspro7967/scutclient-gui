@@ -100,7 +100,8 @@ Item {
                     }
                     Text { text: "网络权限"; color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: Theme.fsBody }
                     Text {
-                        text: Client.hasPrivilege ? "已具备 cap_net_raw" : "缺少 cap_net_raw"
+                        text: Theme.windows ? (Client.hasPrivilege ? "以管理员身份运行" : "不是管理员")
+                                            : Client.hasPrivilege ? "已具备 cap_net_raw" : "缺少 cap_net_raw"
                         color: Client.hasPrivilege ? Theme.text : Theme.amber
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fsBody

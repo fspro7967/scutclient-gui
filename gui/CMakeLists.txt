@@ -23,6 +23,12 @@ endif()
 # 仓库根目录（C 后端源码与 build/scutclient 所在处）
 get_filename_component(SCUTCLIENT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
+if(WIN32)
+    # 与顶层 CMakeLists.txt 相同
+    set(SCUTCLIENT_WIN_DEFINITIONS _WIN32_WINNT=0x0A00 _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS
+        _WINSOCK_DEPRECATED_NO_WARNINGS)
+endif()
+
 # mock 后端源文件由另一个模块提供；可用 -DSCUTCLIENT_MOCK_SOURCE=... 覆盖（仅用于开发调试）
 set(SCUTCLIENT_MOCK_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/mock/mock_scutclient.cpp"
     CACHE FILEPATH "Source file of the mock scutclient backend")
@@ -36,9 +42,16 @@ qt_add_library(scutclient-core STATIC
     src/nicselector.h src/nicselector.cpp
     src/netprofile.h src/netprofile.cpp
     src/reachmonitor.h src/reachmonitor.cpp
+    src/platform.h
 )
 target_include_directories(scutclient-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(scutclient-core PUBLIC Qt6::Core Qt6::Network)
+if(WIN32)
+    target_sources(scutclient-core PRIVATE src/platform_win.cpp)
+    target_link_libraries(scutclient-core PUBLIC Qt6::Gui iphlpapi ws2_32 advapi32)
+else()
+    target_sources(scutclient-core PRIVATE src/platform_linux.cpp)
+endif()
 
 # 带 QML_ELEMENT 的类。GUI 目标把它们放进 qt_add_qml_module 的 SOURCES；
 # tst_controller 直接再编译一次（不经过 QML 类型注册，宏只是普通的 classinfo）。
@@ -56,6 +69,16 @@ set(SCUTCLIENT_HAVE_MOCK OFF)
 if(EXISTS "${SCUTCLIENT_MOCK_SOURCE}")
     set(SCUTCLIENT_HAVE_MOCK ON)
     add_executable(mock_scutclient "${SCUTCLIENT_MOCK_SOURCE}")
+    target_include_directories(mock_scutclient PRIVATE "${SCUTCLIENT_SOURCE_DIR}/src")
+    if(WIN32)
+        target_sources(mock_scutclient PRIVATE "${SCUTCLIENT_SOURCE_DIR}/src/win_getopt.c")
+        target_link_libraries(mock_scutclient PRIVATE ws2_32)
+        target_compile_definitions(mock_scutclient PRIVATE ${SCUTCLIENT_WIN_DEFINITIONS})
+        target_compile_options(mock_scutclient PRIVATE $<$<BOOL:${MSVC}>:/utf-8>)
+    else()
+        find_package(Threads REQUIRED)
+        target_link_libraries(mock_scutclient PRIVATE Threads::Threads)
+    endif()
     set_target_properties(mock_scutclient PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
         AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
@@ -106,26 +129,45 @@ target_link_libraries(scutclient-gui PRIVATE
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Network Qt6::Svg
 )
 
-# 动态链接的 Qt（发行版自带）在运行时从系统 QML 目录加载插件，不需要 qmlimportscanner 去链接插件；
+# Linux 发行版自带的动态 Qt在运行时从系统 QML 目录加载插件，不需要 qmlimportscanner 去链接插件；
 # Debian/Ubuntu 也不提供这些插件的 CMake 目标，扫描只会刷出一长串 "will not be linked" 警告。
 get_target_property(_qt_core_type Qt6::Core TYPE)
-if(NOT _qt_core_type STREQUAL "STATIC_LIBRARY")
+if(NOT WIN32 AND NOT _qt_core_type STREQUAL "STATIC_LIBRARY")
     set_target_properties(scutclient-gui PROPERTIES QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
 endif()
 
 # ---------------------------------------------------------------------------
-# 单文件发布：把 C 后端编进 GUI 的资源里，运行时释放到 ~/.local/share/scutclient/
+# C 后端
+#   Linux：编进 GUI 的资源里（单文件发布），运行时释放到 ~/.local/share/scutclient/
+#   Windows：放在 GUI 旁边。运行时释放 .exe 容易被杀毒软件误报，也会让管理员进程执行用户可写目录里的程序
 # ---------------------------------------------------------------------------
-option(SCUTCLIENT_EMBED_BACKEND "Embed the scutclient backend binary into scutclient-gui" ON)
-if(SCUTCLIENT_EMBED_BACKEND)
+if(WIN32)
+    set(SCUTCLIENT_EMBED_BACKEND OFF)
+else()
+    option(SCUTCLIENT_EMBED_BACKEND "Embed the scutclient backend binary into scutclient-gui" ON)
+endif()
+if(WIN32 OR SCUTCLIENT_EMBED_BACKEND)
     set(_backend_srcs auth.c drcom.c functions.c info.c main.c md5.c tracelog.c)
+    if(WIN32)
+        list(APPEND _backend_srcs platform_win32.c win_getopt.c)
+    else()
+        list(APPEND _backend_srcs platform_linux.c)
+    endif()
     list(TRANSFORM _backend_srcs PREPEND "${SCUTCLIENT_SOURCE_DIR}/src/")
     add_executable(scutclient-backend ${_backend_srcs})
-    set(_backend_dir "${CMAKE_BINARY_DIR}/backend")
     set_target_properties(scutclient-backend PROPERTIES
         OUTPUT_NAME scutclient
-        RUNTIME_OUTPUT_DIRECTORY "${_backend_dir}"
         AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+    add_dependencies(scutclient-gui scutclient-backend)
+endif()
+if(WIN32)
+    set_target_properties(scutclient-backend PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    target_compile_definitions(scutclient-backend PRIVATE ${SCUTCLIENT_WIN_DEFINITIONS})
+    target_compile_options(scutclient-backend PRIVATE $<$<BOOL:${MSVC}>:/utf-8>)
+    target_link_libraries(scutclient-backend PRIVATE iphlpapi ws2_32 advapi32)
+elseif(SCUTCLIENT_EMBED_BACKEND)
+    set(_backend_dir "${CMAKE_BINARY_DIR}/backend")
+    set_target_properties(scutclient-backend PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${_backend_dir}")
     # 与顶层工程相同的编译选项
     target_compile_options(scutclient-backend PRIVATE -Os -Wall)
     if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
@@ -135,8 +177,29 @@ if(SCUTCLIENT_EMBED_BACKEND)
     set(_backend_bin "${_backend_dir}/scutclient")
     set_source_files_properties("${_backend_bin}" PROPERTIES GENERATED TRUE QT_RESOURCE_ALIAS scutclient)
     qt_add_resources(scutclient-gui embedded_backend PREFIX /backend FILES "${_backend_bin}")
-    add_dependencies(scutclient-gui scutclient-backend)
     target_compile_definitions(scutclient-gui PRIVATE SCUTCLIENT_EMBEDDED_BACKEND=1)
+endif()
+
+# ---------------------------------------------------------------------------
+# Windows：图标、版本信息、管理员权限与发布目录
+#   cmake --install <构建目录> --prefix <目录>   得到可直接打包的目录（含 Qt 运行库）
+# ---------------------------------------------------------------------------
+if(WIN32)
+    if(NOT MSVC)
+        message(FATAL_ERROR "The Windows GUI must be built with MSVC (the administrator manifest relies on its linker)")
+    endif()
+    configure_file(win/app.rc.in app.rc @ONLY)
+    target_sources(scutclient-gui PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/app.rc")
+    set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/app.rc" PROPERTIES
+        OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/win/app.ico")
+    set_target_properties(scutclient-gui PROPERTIES WIN32_EXECUTABLE TRUE)
+    # Ndisuio 驱动只对管理员开放，后端继承 GUI 的权限
+    target_link_options(scutclient-gui PRIVATE "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
+
+    install(TARGETS scutclient-gui scutclient-backend RUNTIME DESTINATION bin)
+    install(FILES "${SCUTCLIENT_SOURCE_DIR}/COPYING" DESTINATION bin RENAME LICENSE.txt)
+    qt_generate_deploy_qml_app_script(TARGET scutclient-gui OUTPUT_SCRIPT _deploy_script NO_UNSUPPORTED_PLATFORM_ERROR)
+    install(SCRIPT ${_deploy_script})
 endif()
 
 # ---------------------------------------------------------------------------
@@ -167,7 +230,7 @@ if(SCUTCLIENT_HAVE_MOCK)
     )
     target_link_libraries(tst_controller PRIVATE scutclient-core Qt6::Qml Qt6::Network Qt6::Test)
     add_dependencies(tst_controller mock_scutclient)
-    if(NOT _qt_core_type STREQUAL "STATIC_LIBRARY")
+    if(NOT WIN32 AND NOT _qt_core_type STREQUAL "STATIC_LIBRARY")
         set_target_properties(tst_controller PROPERTIES QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
     endif()
     add_test(NAME tst_controller COMMAND tst_controller)
