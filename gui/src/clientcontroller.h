@@ -58,6 +58,7 @@ private:
     Q_PROPERTY(bool authorizing READ authorizing NOTIFY authorizingChanged)
     // 当前（或最近一次）认证使用的网卡
     Q_PROPERTY(QString activeIface READ activeIface NOTIFY activeIfaceChanged)
+    Q_PROPERTY(QString activeIfaceName READ activeIfaceName NOTIFY activeIfaceChanged) // 显示名称
     // 正在使用的系统网络配置名称；未切换或未使用 NetworkManager 时为空
     Q_PROPERTY(QString activeProfile READ activeProfile NOTIFY activeIfaceChanged)
     Q_PROPERTY(int onlineSeconds READ onlineSeconds NOTIFY onlineSecondsChanged)
@@ -99,6 +100,7 @@ public:
     bool busy() const;
     bool authorizing() const { return m_connectAfterGrant; }
     QString activeIface() const { return m_activeIface; }
+    QString activeIfaceName() const;
     QString activeProfile() const { return m_activeProfile; }
     int onlineSeconds() const { return m_onlineSeconds; }
     int heartbeatCount() const { return m_heartbeatCount; }

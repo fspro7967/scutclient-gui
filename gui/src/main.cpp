@@ -13,26 +13,21 @@
 #include "clientcontroller.h"
 #include "interfacemodel.h"
 #include "logmodel.h"
+#include "platform.h"
 #include "trayicon.h"
 
 #include <QApplication>
-#include <QDir>
 #include <QFileInfo>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
-#include <QStandardPaths>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
-#include <QSocketNotifier>
 #include <QTimer>
 
-#include <csignal>
 #include <type_traits>
 #include <cstdio>
-#include <sys/socket.h>
-#include <unistd.h>
 
 // QML_SINGLETON 若可默认构造，引擎会忽略 create() 自建实例，导致 QML 与 C++ 各用一份对象
 static_assert(!std::is_default_constructible_v<LogModel>);
@@ -118,50 +113,8 @@ QString mockBackendPath()
     if (QFileInfo::exists(QStringLiteral(MOCK_SCUTCLIENT_PATH)))
         return QStringLiteral(MOCK_SCUTCLIENT_PATH);
 #endif
-    return QCoreApplication::applicationDirPath() + QStringLiteral("/mock_scutclient");
-}
-
-// SIGINT/SIGTERM → 通过 socketpair 通知事件循环，正常退出（从而让后端发送 Logoff）
-int g_signalFds[2] = { -1, -1 };
-
-void unixSignalHandler(int)
-{
-    const char c = 1;
-    [[maybe_unused]] ssize_t n = ::write(g_signalFds[0], &c, 1);
-}
-
-void installSignalHandlers(QCoreApplication *app)
-{
-    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, g_signalFds) != 0)
-        return;
-    auto *notifier = new QSocketNotifier(g_signalFds[1], QSocketNotifier::Read, app);
-    QObject::connect(notifier, &QSocketNotifier::activated, app, [notifier] {
-        notifier->setEnabled(false);
-        char c;
-        [[maybe_unused]] ssize_t n = ::read(g_signalFds[1], &c, 1);
-        QCoreApplication::quit();
-    });
-    struct sigaction sa = {};
-    sa.sa_handler = unixSignalHandler;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = SA_RESTART;
-    ::sigaction(SIGINT, &sa, nullptr);
-    ::sigaction(SIGTERM, &sa, nullptr);
-    ::sigaction(SIGHUP, &sa, nullptr); // 关闭启动它的终端时也要有序退出并下线
-}
-
-// 单实例的 socket 与锁文件放在用户私有的运行时目录（$XDG_RUNTIME_DIR，0700），而非共享的 /tmp
-QString runtimeDir()
-{
-    QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-    if (dir.isEmpty())
-        dir = QDir::tempPath();
-    return dir;
-}
-
-QString instanceServerName()
-{
-    return runtimeDir() + QStringLiteral("/scutclient-gui-%1.sock").arg(::getuid());
+    return QCoreApplication::applicationDirPath() + QLatin1Char('/')
+        + Platform::executableName(QStringLiteral("mock_scutclient"));
 }
 
 } // namespace
@@ -191,11 +144,11 @@ int main(int argc, char *argv[])
 
     // ---- 单实例：已有实例时让它显示窗口，然后退出 ----
     QLocalServer instanceServer;
-    QLockFile instanceLock(runtimeDir() + QStringLiteral("/scutclient-gui-%1.lock").arg(::getuid()));
+    QLockFile instanceLock(Platform::instanceLockPath());
     if (!screenshotMode && !instanceLock.tryLock(0)) {
         // 锁被占用 → 已有实例（锁文件以 PID 判活，崩溃残留会被自动接管）
         QLocalSocket probe;
-        probe.connectToServer(instanceServerName());
+        probe.connectToServer(Platform::instanceServerName());
         if (probe.waitForConnected(500)) {
             probe.write("show\n");
             probe.flush();
@@ -209,9 +162,9 @@ int main(int argc, char *argv[])
     }
     if (!screenshotMode) {
         // 持有锁的才是主实例，此时残留的 socket 文件可以安全删除
-        QLocalServer::removeServer(instanceServerName()); // 清理崩溃残留的 socket 文件
+        QLocalServer::removeServer(Platform::instanceServerName()); // 清理崩溃残留的 socket 文件
         instanceServer.setSocketOptions(QLocalServer::UserAccessOption);
-        if (!instanceServer.listen(instanceServerName()))
+        if (!instanceServer.listen(Platform::instanceServerName()))
             qWarning("single instance server: %s", qPrintable(instanceServer.errorString()));
     }
 
@@ -278,7 +231,7 @@ int main(int argc, char *argv[])
     }
 
     // ---- 正常运行 ----
-    installSignalHandlers(&app);
+    Platform::installQuitHandlers(&app);
     tray.setWindow(window);
     tray.show();
 

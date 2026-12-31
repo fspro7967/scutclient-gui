@@ -4,9 +4,12 @@
 #include "appsettings.h"
 #include "clientcontroller.h"
 #include "logmodel.h"
+#include "platform.h"
 
 #include <QDir>
 #include <QFile>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QSignalSpy>
@@ -78,6 +81,7 @@ private slots:
     void scenarioInUse();
     void scenarioNetTime();
     void standaloneLogoff();
+    void logoffWhenGuiKilled();
 
     void curfewDisconnectsAndReconnects();
     void curfewStartWaitsAndCanBeCancelled();
@@ -112,6 +116,7 @@ private slots:
     void linkGlitchIgnored();
     void linkLostWhileDirect();
     void linkLostSeenByBackendFirst();
+    void linkAdapterReset();
     void linkRetriesUntilNetworkReady();
     void linkWaitCanBeCancelled();
     void linkWaitYieldsToCurfew();
@@ -165,6 +170,25 @@ void TestController::initTestCase()
 
 void TestController::init()
 {
+#ifdef Q_OS_WIN
+    // 这些用例靠 sh 脚本冒充后端或系统命令；profile*、linkLostWhileDirect 和授权用例测的本来就是
+    // NetworkManager 与 pkexec，Windows 上没有对应功能
+    static const QSet<QByteArray> needShell = {
+        "partialLinesAndStderr", "unexpectedExit", "curfewRetriesWhenServerStillRejects",
+        "autoIfaceSkipsUnusable", "autoIfaceAllSilentStaysOnBest", "autoIfaceAllUnusable", "autoIfaceNoCable",
+        "autoIfaceKeepsAuthError", "autoIfaceStopWhileSwitching", "autoIfaceRetriesAfterCurfew",
+        "manualIfaceNeverSwitches", "profileCampusFirst", "profileAlreadyActive", "profileDirectInternet",
+        "profileDialsLast", "profileAllSilentRestoresOnStop", "profileActivationFails",
+        "profileStopWhileActivating", "profileRestoresOtherNic", "profileNoDialAfterCurfew",
+        "profileDirectDropped", "profileUntouchedWhenDisabled", "linkLostWhileOnline", "linkGlitchIgnored",
+        "linkLostWhileDirect", "linkLostSeenByBackendFirst", "linkAdapterReset", "linkRetriesUntilNetworkReady",
+        "linkWaitCanBeCancelled", "linkWaitYieldsToCurfew", "reachDegradesAndRecovers", "reachStopsWithLink",
+        "connectAsksForPrivilege", "connectPrivilegeDenied", "connectPrivilegeCancelledByStop",
+        "autoStartNeverAsksForPrivilege",
+    };
+    if (needShell.contains(QTest::currentTestFunction()))
+        QSKIP("needs /bin/sh, NetworkManager or pkexec");
+#endif
     m_log = std::make_unique<LogModel>(nullptr);
     m_settings = std::make_unique<AppSettings>(nullptr);
     m_settings->setUsername(QStringLiteral("test"));
@@ -301,7 +325,7 @@ void TestController::missingBackend()
 void TestController::backendFailsToStart()
 {
     // 可执行但解释器不存在 → execve 失败 → QProcess::FailedToStart
-    const QString path = m_tmp.filePath(QStringLiteral("broken_backend"));
+    const QString path = m_tmp.filePath(Platform::executableName(QStringLiteral("broken_backend")));
     {
         QFile f(path);
         QVERIFY(f.open(QIODevice::WriteOnly));
@@ -525,7 +549,7 @@ void TestController::curfewDisconnectsAndReconnects()
 {
     const QString marker = m_tmp.filePath(QStringLiteral("hook-ran"));
     m_settings->setIdentity(QStringLiteral("undergraduate"));
-    m_settings->setOfflineHook(QStringLiteral("echo x >> '%1'").arg(marker));
+    m_settings->setOfflineHook(QStringLiteral("echo x >> \"%1\"").arg(QDir::toNativeSeparators(marker)));
     setTime(23, 59, 59);
     startScenario(QStringLiteral("success"));
     QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
@@ -1041,6 +1065,7 @@ say 8021X INF "Client: Multcast Start."
 say 8021X INF "Received the first request."
 say 8021X INF "Server: Success."
 while true; do
+  [ -e "$D/reset" ] && { rm "$D/reset"; say "ALL  " ERROR "select socket failed: No such device"; say "ALL  " ERROR Exit.; exit 0; }
   [ -e "$D/drop" ] && { rm "$D/drop"; say "INIT " ERROR "eth0 link down. Please check it."; exit 1; }
   sleep 0.05
 done
@@ -1117,6 +1142,20 @@ void TestController::linkLostSeenByBackendFirst()
     QVERIFY2(!m_states.contains(State::Error), qPrintable(describe(m_states)));
     m_linkUp = true;
     QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+}
+
+void TestController::linkAdapterReset()
+{
+    // 网卡被重置又立刻恢复（如睡眠唤醒）：后端退出时网线是好的，也要自动重连
+    useLink();
+    m_client->start();
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    writeScript(QStringLiteral("reset"), "");
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->waitUntil(), QStringLiteral("12:00:10"), StepTimeout);
+    QCOMPARE(m_client->state(), State::Waiting);
+    setTime(12, 0, 10);
+    QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);
+    QVERIFY2(!m_states.contains(State::Error), qPrintable(describe(m_states)));
 }
 
 void TestController::linkRetriesUntilNetworkReady()
@@ -1312,5 +1351,54 @@ void TestController::autoStartNeverAsksForPrivilege()
     QCOMPARE(countMessages(QStringLiteral("请求管理员授权")), 0);
 }
 
-QTEST_GUILESS_MAIN(TestController)
+// ---------------------------------------------------------------- GUI 意外退出
+
+namespace {
+
+QByteArray readFile(const QString &path)
+{
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+}
+
+// 以 --hold-backend 运行时冒充 GUI：启动后端后什么都不做，等着被强制结束
+int holdBackend(const QString &output)
+{
+    QProcess backend;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("SCUTCLIENT_PARENT_PID"), QString::number(QCoreApplication::applicationPid()));
+    env.insert(QStringLiteral("SCUTCLIENT_PASSWORD"), QStringLiteral("test123"));
+    env.insert(QStringLiteral("SCUTCLIENT_MOCK_SCENARIO"), QStringLiteral("success"));
+    Platform::prepareBackend(&backend, env);
+    backend.setProcessEnvironment(env);
+    backend.setStandardOutputFile(output);
+    backend.start(QStringLiteral(MOCK_SCUTCLIENT_PATH), { QStringLiteral("--username"), QStringLiteral("test") },
+                  QIODevice::ReadWrite);
+    return QCoreApplication::exec();
+}
+
+} // namespace
+
+void TestController::logoffWhenGuiKilled()
+{
+    const QString output = m_tmp.filePath(QStringLiteral("held.log"));
+    QProcess gui;
+    gui.start(QCoreApplication::applicationFilePath(), { QStringLiteral("--hold-backend"), output });
+    QTRY_VERIFY_WITH_TIMEOUT(readFile(output).contains("Server: Success."), StepTimeout);
+    QVERIFY(!readFile(output).contains("Exiting..."));
+    gui.kill();
+    QVERIFY(gui.waitForFinished(5000));
+    QTRY_VERIFY_WITH_TIMEOUT(readFile(output).contains("Exiting..."), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(readFile(output).contains("Logged off."), 5000);
+}
+
+int main(int argc, char *argv[])
+{
+    QCoreApplication app(argc, argv);
+    if (argc == 3 && qstrcmp(argv[1], "--hold-backend") == 0)
+        return holdBackend(app.arguments().at(2));
+    TestController test;
+    return QTest::qExec(&test, argc, argv);
+}
+
 #include "tst_controller.moc"

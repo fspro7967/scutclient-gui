@@ -57,6 +57,12 @@ private slots:
         QVERIFY(names({ unplugged, wifi, tun, phone, wired(QStringLiteral("usb0")), virt(QStringLiteral("docker0")),
                         virt(QStringLiteral("br-ec3df7b5c422")), virt(QStringLiteral("virbr0")),
                         virt(QStringLiteral("vethab12")), virt(QStringLiteral("tailscale0")) }).isEmpty());
+
+        // Windows：名称是 GUID，看不出类型，由平台层判定
+        Nic vmnet = wired(QStringLiteral("{0A1B2C3D-0000-0000-0000-000000000001}"));
+        const Nic cable = wired(QStringLiteral("{0A1B2C3D-0000-0000-0000-000000000002}"));
+        vmnet.isExcluded = true;
+        QCOMPARE(names({ vmnet, cable }), QStringList{ cable.name });
     }
 
     void keepsBridgeAsLastResort()

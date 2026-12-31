@@ -4,6 +4,7 @@
 #include <QFile>
 
 #include "interfacemodel.h"
+#include "platform.h"
 
 #include <QJSEngine>
 #include <QQmlEngine>
@@ -20,7 +21,8 @@ QString normalizedIdentity(const QString &v)
 
 AppSettings::AppSettings(QObject *parent)
     : QObject(parent)
-    , m_settings(QStringLiteral("scutclient"), QStringLiteral("scutclient-gui"))
+    , m_settings(Platform::settingsFormat(), QSettings::UserScope, QStringLiteral("scutclient"),
+                 QStringLiteral("scutclient-gui"))
 {
     if (!s_instance)
         s_instance = this;

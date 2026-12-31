@@ -165,6 +165,8 @@ Item {
                         }
                     }
                     FormRow {
+                        // Windows 每块网卡只有一套 IP 配置，没有可切换的
+                        visible: !Theme.windows
                         label: "自动切换网络配置"
                         hint: "从系统已保存的有线和拨号配置里挑选并启用，不成功会恢复原状"
                         Item { Layout.fillWidth: true }
@@ -299,7 +301,7 @@ Item {
                         }
                         FormRow {
                             label: "上线后执行"
-                            //hint: "认证成功后运行的命令"
+                            hint: Theme.windows ? "会以管理员身份运行" : ""
                             AppTextField {
                                 Layout.fillWidth: true
                                 mono: true
@@ -311,6 +313,7 @@ Item {
                         }
                         FormRow {
                             label: "下线后执行"
+                            hint: Theme.windows ? "会以管理员身份运行" : ""
                             AppTextField {
                                 Layout.fillWidth: true
                                 mono: true
@@ -432,7 +435,7 @@ Item {
                     }
                     FormRow {
                         label: "网络权限"
-                        hint: "cap_net_raw"
+                        hint: Theme.windows ? "需要以管理员身份运行" : "cap_net_raw"
                         Chip {
                             Layout.topMargin: 5
                             text: Client.hasPrivilege ? "已具备" : "缺少权限"
@@ -441,7 +444,7 @@ Item {
                         }
                         Item { Layout.fillWidth: true }
                         AppButton {
-                            visible: !Client.hasPrivilege && Client.backendFound
+                            visible: !Client.hasPrivilege && Client.backendFound && !Theme.windows
                             iconName: "shield"
                             text: "授予权限"
                             tip: "通过 pkexec 执行 setcap，需要管理员密码"

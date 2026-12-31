@@ -7,7 +7,7 @@ char *UserName;
 char *Password;
 char *OnlineHookCmd = NULL;
 char *OfflineHookCmd = NULL;
-char DeviceName[IFNAMSIZ] = "eth0";
+char DeviceName[IFNAME_MAX] = "eth0";
 char HostName[32];
 char *Hash = "2ec15ad258aee9604b18f2f8114da38db16efd00";
 unsigned char Version[64] = { 0x44, 0x72, 0x43, 0x4f, 0x4d, 0x00, 0x96, 0x02, 0x2a };

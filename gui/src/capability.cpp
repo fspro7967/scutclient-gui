@@ -3,8 +3,9 @@
 
 #include <QFile>
 
+#ifdef Q_OS_LINUX
 #include <sys/xattr.h>
-#include <unistd.h>
+#endif
 
 namespace Capability {
 
@@ -74,6 +75,7 @@ FileCaps parseVfsCapData(const QByteArray &data)
 
 FileCaps readFileCaps(const QString &path)
 {
+#ifdef Q_OS_LINUX
     if (path.isEmpty())
         return {};
     const QByteArray native = QFile::encodeName(path);
@@ -82,16 +84,10 @@ FileCaps readFileCaps(const QString &path)
     if (n <= 0)
         return {};
     return parseVfsCapData(QByteArray(buf, int(n)));
-}
-
-bool isRoot()
-{
-    return ::geteuid() == 0;
-}
-
-bool canUseRawSocket(const QString &binaryPath)
-{
-    return isRoot() || readFileCaps(binaryPath).grants(CapNetRaw);
+#else
+    Q_UNUSED(path)
+    return {}; // 其他系统没有文件能力
+#endif
 }
 
 } // namespace Capability

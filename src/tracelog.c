@@ -1,9 +1,8 @@
 #include "tracelog.h"
-#include <errno.h>
+#include "platform.h"
 // 默认日志最大100KB大小
 #define MAXFILELEN 102400
 char logtime[20];
-char filepath[MAXFILEPATH] = "/tmp/scutclient.log";
 FILE *logfile;
 LOGLEVEL cloglev = INF;
 
@@ -36,12 +35,13 @@ static int initlog(LOGTYPE logtype, LOGLEVEL loglevel) {
 	settime();
 
 	// 判定是否大于指定的大小，进行重命名为备份文件
-	// 用 rename(2) 代替 system("mv")；轮转失败（如文件属于 root）后不再重试，避免每行日志都失败一次
+	// 轮转失败（如文件属于 root）后不再重试，避免每行日志都失败一次
+	const char *filepath = plat_log_path();
 	static int rotate_failed = 0;
 	if (!rotate_failed && get_file_size(filepath) > MAXFILELEN) {
 		char backup[MAXFILEPATH + 16];
 		snprintf(backup, sizeof(backup), "%s.backup.log", filepath);
-		if (rename(filepath, backup) != 0 && errno != ENOENT)
+		if (plat_rename_replace(filepath, backup) != 0)
 			rotate_failed = 1;
 	}
 
@@ -80,6 +80,8 @@ int LogWrite(LOGTYPE logtype, LOGLEVEL loglevel, char *format, ...) {
 	vprintf(format, args);
 	va_end(args);
 	printf("]\n");
+	/* 被 GUI 通过管道读取时日志要实时到达。不用行缓冲：Windows 不支持 */
+	fflush(stdout);
 	if (logfile) {
 		fprintf(logfile, "]\n");
 		//文件刷出

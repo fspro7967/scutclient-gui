@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "reachmonitor.h"
 
-#include <QFile>
+#include "platform.h"
+
 #include <QHostAddress>
-#include <QProcess>
-#include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QtEndian>
 
@@ -18,10 +17,7 @@ constexpr int MissLimit = 3;      // 连续这么多次无响应才算不可达�
 
 ReachMonitor::ReachMonitor(QObject *parent)
     : QObject(parent)
-    , m_readGateway([](const QString &iface) {
-        QFile f(QStringLiteral("/proc/net/route"));
-        return f.open(QIODevice::ReadOnly) ? parseGateway(QString::fromLatin1(f.readAll()), iface) : QString();
-    })
+    , m_readGateway(&Platform::gateway)
     , m_intervalMs(IntervalMs)
     , m_retryMs(RetryMs)
 {
@@ -70,13 +66,11 @@ void ReachMonitor::stop()
 void ReachMonitor::clear()
 {
     m_timer.stop();
-    for (QProcess *p : std::as_const(m_processes)) {
+    for (Platform::Ping *p : std::as_const(m_pings)) {
         p->disconnect(this);
-        p->kill();
-        p->waitForFinished(200);
-        p->deleteLater();
+        p->cancel();
     }
-    m_processes.clear();
+    m_pings.clear();
     m_outstanding = 0;
     m_gateway = {};
     m_internet = {};
@@ -143,36 +137,17 @@ void ReachMonitor::finishOne()
 
 void ReachMonitor::ping(const QString &ip, std::function<void(double)> done)
 {
-    auto *proc = new QProcess(this);
-    m_processes << proc;
-    proc->setProcessChannelMode(QProcess::MergedChannels);
-    connect(proc, &QProcess::finished, this, [this, proc, done](int code, QProcess::ExitStatus status) {
-        const QString out = QString::fromUtf8(proc->readAll());
-        m_processes.removeOne(proc);
-        proc->deleteLater();
-        if (code != 0 && out.contains(QLatin1String("not permitted"))) {
-            giveUp(out.trimmed().section(QLatin1Char('\n'), 0, 0));
-            return;
-        }
-        done(status == QProcess::NormalExit && code == 0 ? qMax(0.0, parseMs(out)) : -1);
+    auto *p = Platform::Ping::create(m_iface, ip, this);
+    m_pings << p;
+    connect(p, &Platform::Ping::finished, this, [this, p, done](double ms) {
+        m_pings.removeOne(p);
+        done(ms);
     });
-    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError e) {
-        if (e != QProcess::FailedToStart)
-            return;
-        const QString reason = proc->errorString();
-        m_processes.removeOne(proc);
-        proc->deleteLater();
+    connect(p, &Platform::Ping::failed, this, [this, p](const QString &reason) {
+        m_pings.removeOne(p);
         giveUp(reason);
     });
-
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
-    proc->setProcessEnvironment(env);
-    QStringList args = { QStringLiteral("-n"), QStringLiteral("-c"), QStringLiteral("1"),
-                         QStringLiteral("-W"), QStringLiteral("2") };
-    if (!m_iface.isEmpty())
-        args << QStringLiteral("-I") << m_iface;
-    proc->start(QStringLiteral("ping"), args << ip, QIODevice::ReadOnly);
+    p->start();
 }
 
 void ReachMonitor::giveUp(const QString &reason)

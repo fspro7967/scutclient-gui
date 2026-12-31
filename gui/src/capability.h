@@ -32,10 +32,4 @@ FileCaps parseVfsCapData(const QByteArray &data);
 // 读取文件的 security.capability；没有该属性或读取失败时 valid=false。
 FileCaps readFileCaps(const QString &path);
 
-// 当前进程是否以 root（euid 0）运行
-bool isRoot();
-
-// 以给定路径运行后端时能否打开 raw socket：root，或文件具有 cap_net_raw+ep
-bool canUseRawSocket(const QString &binaryPath);
-
 } // namespace Capability

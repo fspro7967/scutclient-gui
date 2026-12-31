@@ -35,15 +35,19 @@ Item {
             return Client.detailText
         if (Client.state === Client.Offline)
             return AppSettings.username === "" ? "先在设置里填写学号和密码。"
-                 : Client.backendFound && !Client.hasPrivilege ? "点击“连接”开始认证。首次连接会请求一次管理员授权。"
-                                                               : "点击“连接”，使用下方账号通过有线网卡认证。"
+                 : Client.backendFound && !Client.hasPrivilege
+                   ? (Theme.windows ? "请退出本程序，再以管理员身份运行。"
+                                    : "点击“连接”开始认证。首次连接会请求一次管理员授权。")
+                 : "点击“连接”，使用下方账号通过有线网卡认证。"
         return ""
     }
 
     // 错误提示的标题 / 说明 / 操作
     readonly property var errorInfo: {
         switch (Client.errorKind) {
-        case 1: return { title: "认证程序缺少网络权限", hint: "授权一次后即可用普通用户身份认证，过程中会要求输入管理员密码。", action: "授权并连接", icon: "shield" }
+        case 1: if (Theme.windows)
+                return { title: "没有管理员权限", hint: "请退出本程序，再右键选择“以管理员身份运行”。", action: "", icon: "shield" }
+            return { title: "认证程序缺少网络权限", hint: "授权一次后即可用普通用户身份认证，过程中会要求输入管理员密码。", action: "授权并连接", icon: "shield" }
         case 2: return { title: "账号认证未通过", hint: "检查学号和密码是否正确，或账号是否欠费、是否已在别处登录。", action: "修改账号", icon: "user" }
         case 3: if (AppSettings.autoIface)
                 return { title: "网线或网卡不可用", hint: "确认网线已插好，然后重新识别。", action: "重新识别", icon: "refresh" }
@@ -161,8 +165,8 @@ Item {
                             Text {
                                 Layout.fillWidth: true
                                 text: Client.running && Client.activeIface !== ""
-                                        ? Client.activeIface + (Client.activeProfile !== "" ? " · " + Client.activeProfile : "")
-                                    : AppSettings.autoIface ? "自动识别" : AppSettings.iface
+                                        ? Client.activeIfaceName + (Client.activeProfile !== "" ? " · " + Client.activeProfile : "")
+                                    : AppSettings.autoIface ? "自动识别" : InterfaceModel.displayName(AppSettings.iface)
                                 color: Theme.text
                                 font.family: Client.running || !AppSettings.autoIface ? Theme.monoFamily : Theme.fontFamily
                                 font.pixelSize: Theme.fsBody

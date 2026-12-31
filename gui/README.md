@@ -1,11 +1,11 @@
 # scutclient-gui
 
-scutclient 的 Qt 6 / QML 桌面前端（仅 Linux）。前端不改动认证协议：它把 `scutclient` 作为子进程启动，
+scutclient 的 Qt 6 / QML 桌面前端。本文以 Linux 为主，不同之处见 [Windows](#windows)。前端不改动认证协议：它把 `scutclient` 作为子进程启动，
 实时解析其 stdout 日志来驱动界面状态。
 
 ## 构建
 
-依赖的 apt 安装命令见[根目录 README](../README.md#安装)（运行时依赖和编译依赖都需要）。
+依赖的 apt 安装命令见[根目录 README](../README.md#安装linux)（运行时依赖和编译依赖都需要）。
 
 ```bash
 cmake -S . -B build && cmake --build build  # 后端 build/scutclient
@@ -24,7 +24,7 @@ cmake -S gui -B build-gui-Release -DCMAKE_BUILD_TYPE=Release && cmake --build bu
 只需复制 `build-gui-Release/scutclient-gui` 这一个文件。首次运行时后端会释放到
 `~/.local/share/scutclient/scutclient`（内容未变时不会重写，所以对它执行过的 setcap 会一直有效；
 升级 GUI 后内嵌后端变化时会重新释放，下次点击“连接”时会再请求一次授权）。
-目标机仍需安装 Qt 6 等运行时依赖，apt 命令见[根目录 README](../README.md#安装)。
+目标机仍需安装 Qt 6 等运行时依赖，apt 命令见[根目录 README](../README.md#安装linux)。
 
 ## 运行
 
@@ -118,10 +118,46 @@ QT_QPA_PLATFORM=offscreen build-gui-Debug/scutclient-gui --mock success --connec
     --screenshot out.png --page 0 --theme dark
 ```
 
+## Windows
+
+安装和编译方法见[根目录 README](../README.md#安装windows)。与系统有关的代码集中在 `src/platform_win32.c`（后端）和
+`gui/src/platform_win.cpp`（界面），与 Linux 版的区别：
+
+- **权限**：整个程序以管理员身份运行，后端继承权限。“上线后执行”“下线后执行”里的命令因此也以管理员身份运行。
+- **收发报文**：使用系统自带的 Ndisuio 驱动。Windows 的有线认证服务 `dot3svc` 也用它，每块网卡同时只能有一个使用者：
+  网卡被占用时后端会停止 `dot3svc`，退出时重新启动它。后端被强制结束时不会恢复，需要时可手动启动该服务。
+- **网卡**：内部用适配器 GUID 标识，界面显示系统里的名称。自动识别时排除虚拟网卡和手机共享网络。
+- **网络配置**：Windows 每块网卡只有一套 IP 配置，没有“自动切换网络配置”。169.254.x.x 不会用于认证。
+- **断线重连**：网卡被禁用、拔出或在睡眠唤醒时重置，驱动会中止收发，后端随即退出，由界面在网卡恢复后重新认证。
+- **退出**：界面通过关闭后端的 stdin 通知它下线。界面崩溃时管道同样会关闭，所以仍会发送 Logoff。
+- **设置**：保存在 `%APPDATA%\scutclient\scutclient-gui.ini`；记住的密码同样是明文。
+- **后端日志**：`%TEMP%\scutclient.log`。
+
+`tools/win/ndisuio_probe.c` 是独立的小程序，用来检查某台电脑能否通过 Ndisuio 与交换机通信，不需要账号密码，用法见文件开头。
+
+### 用虚拟机测试
+
+假服务端可以直接在 Linux 宿主机上运行，对虚拟机里的 Windows 后端做 802.1X 测试，不需要校园网，也不经过互联网：
+
+1. 在 VMware 的 Virtual Network Editor 里新建一个 Host-only 网络（如 `vmnet1`），勾选连接宿主机虚拟网卡，
+   再把虚拟机网卡改接到它。
+2. 在宿主机上运行（`--ip` 只用于显示，填宿主机在该网络上的地址）：
+
+   ```bash
+   sudo python3 gui/tools/fake_server.py --iface vmnet1 --ip 172.16.98.1/24
+   ```
+
+3. 在虚拟机的管理员终端里运行：
+
+   ```bat
+   set SCUTCLIENT_PASSWORD=test123
+   scutclient.exe --username test --iface Ethernet0 --udp-server 172.16.98.1
+   ```
+
 ## 已知限制
 
 - 密码通过环境变量 `SCUTCLIENT_PASSWORD` 传给后端（`/proc/<pid>/environ` 仅本人可读），不再出现在命令行；
   后端仍兼容 `--password`。
-- “记住密码”以明文保存在 `~/.config/scutclient/scutclient-gui.conf`（权限已设为 0600）。
+- “记住密码”以明文保存在 `~/.config/scutclient/scutclient-gui.conf`（权限已设为 0600）；Windows 上的位置见上文。
 - GUI 崩溃时后端会自行收到 SIGTERM 并发送 Logoff（后端读取 `SCUTCLIENT_PARENT_PID`，setcap 后同样有效）。
 - 托盘在程序启动时检测一次；若开机自启时面板尚未就绪，本次运行将没有托盘图标。

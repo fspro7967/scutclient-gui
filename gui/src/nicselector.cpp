@@ -39,7 +39,7 @@ bool isEligible(const Nic &nic)
     static const QRegularExpression tetherName(QStringLiteral("^usb\\d+$"));
     static const QStringList tetherDrivers = { QStringLiteral("rndis_host"), QStringLiteral("ipheth") };
 
-    return nic.isRunning && !nic.isWireless && !nic.mac.isEmpty()
+    return nic.isRunning && !nic.isWireless && !nic.isExcluded && !nic.mac.isEmpty()
         && !(nic.isVirtual && virtualName.match(nic.name).hasMatch())
         && !tetherName.match(nic.name).hasMatch() && !tetherDrivers.contains(nic.driver);
 }

@@ -1,0 +1,99 @@
+name: Windows
+
+# 只手动触发，或在发布标签时运行
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          cache: true
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure
+        run: cmake -S gui -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -j 4
+
+      - name: Show test log
+        if: failure()
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          Get-ChildItem build -Filter tst_*.log | ForEach-Object { Get-Content $_ -Encoding utf8 }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          cmake --install build --prefix "$PWD/dist"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # 程序固定使用 Basic 样式，其余样式只占体积
+          foreach ($s in 'Fusion', 'FluentWinUI3', 'Imagine', 'Material', 'Universal', 'Windows') {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "dist/qml/QtQuick/Controls/$s"
+            Remove-Item -Force -ErrorAction SilentlyContinue "dist/bin/Qt6QuickControls2$s*.dll"
+          }
+          foreach ($f in 'scutclient-gui.exe', 'scutclient.exe', 'Qt6Quick.dll', 'vcruntime140_1.dll', 'msvcp140.dll') {
+            if (-not (Test-Path "dist/bin/$f")) { throw "missing $f" }
+          }
+          # 没有这个声明，后端就打不开驱动
+          if (-not (Select-String -Path dist/bin/scutclient-gui.exe -Pattern 'requireAdministrator' -SimpleMatch -Quiet)) {
+            throw 'scutclient-gui.exe does not request administrator rights'
+          }
+          cl /nologo /utf-8 /O2 /D_CRT_SECURE_NO_WARNINGS tools/win/ndisuio_probe.c /Fe:dist/bin/ndisuio_probe.exe /link iphlpapi.lib ws2_32.lib advapi32.lib
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      # 去掉 Qt 的环境变量再启动，确认运行库齐全、各页面都能加载
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Remove-Item Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH, Env:QT_ROOT_DIR -ErrorAction SilentlyContinue
+          $env:QT_QPA_PLATFORM = 'windows'
+          $env:QT_FORCE_STDERR_LOGGING = '1'
+          New-Item -ItemType Directory shots | Out-Null
+          $bad = $false
+          foreach ($page in 0..3) {
+            $p = Start-Process dist/bin/scutclient-gui.exe -PassThru -RedirectStandardError "shots/$page.txt" `
+              -ArgumentList '--screenshot', "$PWD\shots\$page.png", '--page', $page, '--state', 'online', '--theme', 'light'
+            if (-not $p.WaitForExit(60000)) { $p.Kill(); Write-Host "page $page timed out"; $bad = $true }
+            $log = Get-Content "shots/$page.txt"
+            $log
+            if (-not (Test-Path "shots/$page.png")) { Write-Host "page $page has no screenshot"; $bad = $true }
+            if ($log -match 'qrc:.*(Error|not defined|unavailable|not installed)|is not installed') { $bad = $true }
+          }
+          "{0:N1} MB unpacked" -f ((Get-ChildItem dist -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
+          if ($bad) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: screenshots
+          path: shots
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scutclient-gui-windows-x64
+          path: dist
+          if-no-files-found: error

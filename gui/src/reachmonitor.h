@@ -10,7 +10,9 @@
 
 #include <functional>
 
-class QProcess;
+namespace Platform {
+class Ping;
+}
 
 class ReachMonitor : public QObject
 {
@@ -74,7 +76,7 @@ private:
     int m_intervalMs;
     int m_retryMs;
     QTimer m_timer;
-    QList<QProcess *> m_processes;
+    QList<Platform::Ping *> m_pings;
     QString m_iface;
     int m_outstanding = 0;
     Target m_gateway;

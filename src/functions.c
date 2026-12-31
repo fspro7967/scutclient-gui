@@ -29,12 +29,12 @@ void PrintHex(LOGTYPE logt, char *descr, uint8_t *content, size_t len) {
 	size_t cptr;
 	if (cloglev < DEBUG)
 		return;
-	LogWrite(logt, DEBUG, "%s: Packet length: %lu bytes.", descr, len);
+	LogWrite(logt, DEBUG, "%s: Packet length: %lu bytes.", descr, (unsigned long) len);
 	if (cloglev < TRACE)
 		return;
 	LogWrite(logt, TRACE, "******************************************************************************");
 	for (cptr = 0; cptr < len; cptr += 16) {
-		LogWrite(logt, TRACE, "%08x %-49s  |%-16s|", cptr,
+		LogWrite(logt, TRACE, "%08x %-49s  |%-16s|", (unsigned int) cptr,
 				GenHexStr(content + cptr, len - cptr),
 				GenChrStr(content + cptr, len - cptr));
 	}
