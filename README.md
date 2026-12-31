@@ -54,10 +54,10 @@ chmod +x scutclient-gui-linux-amd64
 ```bat
 cmake -S gui -B build-gui-Release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=C:\Qt\6.8.3\msvc2022_64
 cmake --build build-gui-Release
-cmake --install build-gui-Release --prefix dist
+cmake --install build-gui-Release --prefix "%CD%\dist"
 ```
 
-`dist\bin` 就是可以直接运行和打包的目录。也可以在 GitHub 的 Actions 页面手动运行 “Windows” 工作流，由云端编译。
+整个 `dist` 目录就是可以直接打包的成品，运行其中的 `bin\scutclient-gui.exe`。也可以在 GitHub 的 Actions 页面手动运行 “Windows” 工作流，由云端编译。
 
 命令行后端可以单独编译（MSVC 或 MinGW-w64），`--iface` 填网卡名称（如 `以太网`）或 GUID，需在管理员终端里运行。
 

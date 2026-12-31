@@ -182,7 +182,7 @@ endif()
 
 # ---------------------------------------------------------------------------
 # Windows：图标、版本信息、管理员权限与发布目录
-#   cmake --install <构建目录> --prefix <目录>   得到可直接打包的目录（含 Qt 运行库）
+#   cmake --install <构建目录> --prefix <绝对路径>   得到可直接打包的目录（含 Qt 运行库）
 # ---------------------------------------------------------------------------
 if(WIN32)
     if(NOT MSVC)
@@ -198,7 +198,12 @@ if(WIN32)
 
     install(TARGETS scutclient-gui scutclient-backend RUNTIME DESTINATION bin)
     install(FILES "${SCUTCLIENT_SOURCE_DIR}/COPYING" DESTINATION bin RENAME LICENSE.txt)
-    qt_generate_deploy_qml_app_script(TARGET scutclient-gui OUTPUT_SCRIPT _deploy_script NO_UNSUPPORTED_PLATFORM_ERROR)
+    set(_deploy_options "")
+    if(Qt6_VERSION VERSION_GREATER_EQUAL 6.7) # 界面文案不用 Qt 的翻译；系统自带的 D3D 足够，不需要软件 OpenGL
+        set(_deploy_options DEPLOY_TOOL_OPTIONS --no-translations --no-opengl-sw)
+    endif()
+    qt_generate_deploy_qml_app_script(TARGET scutclient-gui OUTPUT_SCRIPT _deploy_script
+        NO_UNSUPPORTED_PLATFORM_ERROR ${_deploy_options})
     install(SCRIPT ${_deploy_script})
 endif()
 
