@@ -120,7 +120,7 @@ QT_QPA_PLATFORM=offscreen build-gui-Debug/scutclient-gui --mock success --connec
 
 ## Windows
 
-编译方法见[根目录 README](../README.md#windows)。与系统有关的代码集中在 `src/platform_win32.c`（后端）和
+安装和编译方法见[根目录 README](../README.md#安装windows)。与系统有关的代码集中在 `src/platform_win32.c`（后端）和
 `gui/src/platform_win.cpp`（界面），与 Linux 版的区别：
 
 - **权限**：整个程序以管理员身份运行，后端继承权限。“上线后执行”“下线后执行”里的命令因此也以管理员身份运行。
@@ -128,6 +128,7 @@ QT_QPA_PLATFORM=offscreen build-gui-Debug/scutclient-gui --mock success --connec
   网卡被占用时后端会停止 `dot3svc`，退出时重新启动它。后端被强制结束时不会恢复，需要时可手动启动该服务。
 - **网卡**：内部用适配器 GUID 标识，界面显示系统里的名称。自动识别时排除虚拟网卡和手机共享网络。
 - **网络配置**：Windows 每块网卡只有一套 IP 配置，没有“自动切换网络配置”。169.254.x.x 不会用于认证。
+- **断线重连**：网卡被禁用、拔出或在睡眠唤醒时重置，驱动会中止收发，后端随即退出，由界面在网卡恢复后重新认证。
 - **退出**：界面通过关闭后端的 stdin 通知它下线。界面崩溃时管道同样会关闭，所以仍会发送 Logoff。
 - **设置**：保存在 `%APPDATA%\scutclient\scutclient-gui.ini`；记住的密码同样是明文。
 - **后端日志**：`%TEMP%\scutclient.log`。
@@ -157,6 +158,6 @@ QT_QPA_PLATFORM=offscreen build-gui-Debug/scutclient-gui --mock success --connec
 
 - 密码通过环境变量 `SCUTCLIENT_PASSWORD` 传给后端（`/proc/<pid>/environ` 仅本人可读），不再出现在命令行；
   后端仍兼容 `--password`。
-- “记住密码”以明文保存在 `~/.config/scutclient/scutclient-gui.conf`（权限已设为 0600）。
+- “记住密码”以明文保存在 `~/.config/scutclient/scutclient-gui.conf`（权限已设为 0600）；Windows 上的位置见上文。
 - GUI 崩溃时后端会自行收到 SIGTERM 并发送 Logoff（后端读取 `SCUTCLIENT_PARENT_PID`，setcap 后同样有效）。
 - 托盘在程序启动时检测一次；若开机自启时面板尚未就绪，本次运行将没有托盘图标。
