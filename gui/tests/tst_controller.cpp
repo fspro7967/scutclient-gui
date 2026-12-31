@@ -548,7 +548,7 @@ void TestController::curfewDisconnectsAndReconnects()
 {
     const QString marker = m_tmp.filePath(QStringLiteral("hook-ran"));
     m_settings->setIdentity(QStringLiteral("undergraduate"));
-    m_settings->setOfflineHook(QStringLiteral("echo x >> '%1'").arg(marker));
+    m_settings->setOfflineHook(QStringLiteral("echo x >> \"%1\"").arg(QDir::toNativeSeparators(marker)));
     setTime(23, 59, 59);
     startScenario(QStringLiteral("success"));
     QTRY_COMPARE_WITH_TIMEOUT(m_client->state(), State::Online, StepTimeout);

@@ -233,7 +233,8 @@ if(SCUTCLIENT_HAVE_MOCK)
     if(NOT WIN32 AND NOT _qt_core_type STREQUAL "STATIC_LIBRARY")
         set_target_properties(tst_controller PROPERTIES QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
     endif()
-    add_test(NAME tst_controller COMMAND tst_controller)
+    # 同时写一份日志文件：Windows 上 CTest 收不到控制台输出
+    add_test(NAME tst_controller COMMAND tst_controller -o tst_controller.log,txt -o -,txt)
     set_tests_properties(tst_controller PROPERTIES
         TIMEOUT 300
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SCUTCLIENT_MOCK_FAST=1;SCUTCLIENT_MOCK_HEARTBEAT=1")

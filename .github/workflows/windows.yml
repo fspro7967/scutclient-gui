@@ -37,6 +37,13 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure -j 4
 
+      - name: Show test log
+        if: failure()
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          Get-ChildItem build -Filter tst_*.log | ForEach-Object { Get-Content $_ -Encoding utf8 }
+
       - name: Package
         shell: pwsh
         run: |
