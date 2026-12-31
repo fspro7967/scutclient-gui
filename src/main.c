@@ -5,10 +5,6 @@
 #include "auth.h"
 #include "info.h"
 #include "tracelog.h"
-#include <signal.h>
-#include <sys/prctl.h>
-
-struct sigaction sa_term;
 
 // 命令行参数列表
 static const struct option long_options[] = {
@@ -52,10 +48,7 @@ void handle_term(int signal) {
 }
 
 int main(int argc, char *argv[]) {
-	/* 行缓冲 stdout：被 GUI 等通过管道读取时日志能实时到达 */
-	setvbuf(stdout, NULL, _IOLBF, 0);
-	/* 读端（GUI）消失后写 stdout 只返回 EPIPE，不能让 SIGPIPE 杀掉进程而错过 Logoff */
-	signal(SIGPIPE, SIG_IGN);
+	plat_init();
 	LogWrite(ALL, INF, "scutclient built at: " __DATE__ " " __TIME__);
 	LogWrite(ALL, INF, "Authored by Scutclient Project");
 	LogWrite(ALL, INF, "Source code available at https://github.com/scutclient/scutclient");
@@ -63,7 +56,7 @@ int main(int argc, char *argv[]) {
 	LogWrite(ALL, INF, "#######################################");
 	int client = 1;
 	int ch, tmpdbg;
-	uint8_t a_hour = 255, a_minute = 255;
+	unsigned int a_hour = 255, a_minute = 255;
 	int ret;
 	unsigned int retry_time = 1;
 	time_t ctime;
@@ -85,7 +78,7 @@ int main(int argc, char *argv[]) {
 			OfflineHookCmd = optarg;
 			break;
 		case 'i':
-			strncpy(DeviceName, optarg, IFNAMSIZ);
+			snprintf(DeviceName, sizeof(DeviceName), "%s", optarg);
 			break;
 		case 'n':
 			if (!inet_aton(optarg, &dns_ipaddr)) {
@@ -94,7 +87,7 @@ int main(int argc, char *argv[]) {
 			}
 			break;
 		case 'H':
-			strncpy(HostName, optarg, 32);
+			snprintf(HostName, sizeof(HostName), "%s", optarg);
 			break;
 		case 's':
 			if (!inet_aton(optarg, &udpserver_ipaddr)) {
@@ -103,7 +96,7 @@ int main(int argc, char *argv[]) {
 			}
 			break;
 		case 'T':
-			if((sscanf(optarg, "%hhu:%hhu", &a_hour, &a_minute) != 2) || (a_hour >= 24) || (a_minute >= 60)) {
+			if((sscanf(optarg, "%u:%u", &a_hour, &a_minute) != 2) || (a_hour >= 24) || (a_minute >= 60)) {
 				LogWrite(INIT, ERROR, "Time invalid!");
 				exit(-1);
 			}
@@ -144,7 +137,7 @@ int main(int argc, char *argv[]) {
 		char *envpw = getenv("SCUTCLIENT_PASSWORD");
 		if (envpw && envpw[0]) {
 			Password = strdup(envpw);
-			unsetenv("SCUTCLIENT_PASSWORD"); /* 不传给 hook 子进程 */
+			plat_unsetenv("SCUTCLIENT_PASSWORD"); /* 不传给 hook 子进程 */
 		}
 	}
 
@@ -152,29 +145,18 @@ int main(int argc, char *argv[]) {
 		LogWrite(INIT, ERROR, "Please specify username and password!");
 		exit(-1);
 	}
+	/* 用户名在 Dr.com 报文里与主机名共用 32 字节；密码受 FillMD5Area 的缓冲区限制 */
+	if ((UserName && strlen(UserName) > 32) || (Password && strlen(Password) > 111)) {
+		LogWrite(INIT, ERROR, "Username or password too long!");
+		exit(-1);
+	}
 	if (udpserver_ipaddr.s_addr == 0)
 		inet_aton(SERVER_ADDR, &udpserver_ipaddr);
 	if (dns_ipaddr.s_addr == 0)
 		inet_aton(DNS_ADDR, &dns_ipaddr);
 
-	/* 配置退出登录的signal handler */
-	sa_term.sa_handler = &handle_term;
-	sa_term.sa_flags = SA_RESETHAND;
-	sigfillset(&sa_term.sa_mask);
-	sigaction(SIGTERM, &sa_term, NULL);
-	sigaction(SIGINT, &sa_term, NULL);
-
-	/* 由 GUI 启动时：父进程退出则收到 SIGTERM 正常下线。
-	 * 带文件 capability 的程序 exec 后内核会清除父进程设置的 PDEATHSIG，所以必须在这里自己设置。 */
-	{
-		const char *ppid_str = getenv("SCUTCLIENT_PARENT_PID");
-		if (ppid_str && ppid_str[0]) {
-			pid_t expected = (pid_t) atoi(ppid_str);
-			prctl(PR_SET_PDEATHSIG, SIGTERM);
-			if (getppid() != expected)
-				handle_term(SIGTERM);
-		}
-	}
+	/* 配置退出登录的处理函数 */
+	plat_install_stop(handle_term);
 
 	/* 调用子函数完成802.1X认证 */
 	while(1) {
@@ -184,19 +166,19 @@ int main(int argc, char *argv[]) {
 			LogWrite(ALL, INF, "Restart authentication.");
 		} else if(ret == -ENETUNREACH) {
 			LogWrite(ALL, INF, "Retry in %d secs.", retry_time);
-			sleep(retry_time);
+			plat_sleep(retry_time);
 			if (retry_time <= 256)
 				retry_time *= 2;
 		} else if(timeNotAllowed && (a_minute < 60)) {
 			timeNotAllowed = 0;
 			ctime = time(NULL);
 			cltime = localtime(&ctime);
-			if(((int)a_hour * 60 + a_minute) > ((int)(cltime -> tm_hour) * 60 + cltime -> tm_min)) {
-				LogWrite(ALL, INF, "Waiting till %02hhd:%02hhd. Have a good sleep...", a_hour, a_minute);
+			if((int)(a_hour * 60 + a_minute) > ((int)(cltime -> tm_hour) * 60 + cltime -> tm_min)) {
+				LogWrite(ALL, INF, "Waiting till %02u:%02u. Have a good sleep...", a_hour, a_minute);
 				if (OfflineHookCmd) {
-					system(OfflineHookCmd);
+					plat_run_hook(OfflineHookCmd);
 				}
-				sleep((((int)a_hour * 60 + a_minute) - ((int)(cltime -> tm_hour) * 60 + cltime -> tm_min)) * 60 - cltime -> tm_sec);
+				plat_sleep(((int)(a_hour * 60 + a_minute) - ((int)(cltime -> tm_hour) * 60 + cltime -> tm_min)) * 60 - cltime -> tm_sec);
 			} else {
 				break;
 			}

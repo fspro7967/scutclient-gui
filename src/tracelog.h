@@ -9,7 +9,6 @@
 #include <stdlib.h>
 #include <time.h>
 #include <stdarg.h>
-#include <unistd.h>
 #include <sys/stat.h> 
 
 #define MAXLEN (2048)

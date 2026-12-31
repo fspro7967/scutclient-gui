@@ -1,7 +1,7 @@
 #include <time.h>
-#include <endian.h>
-#include <netinet/in.h>
 #include <stdint.h>
+
+#include "platform.h"
 
 extern uint8_t tailinfo[16];
 extern uint8_t timeNotAllowed;
