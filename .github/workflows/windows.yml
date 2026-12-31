@@ -1,13 +1,13 @@
 name: Windows
 
-# 只手动触发，或在发布标签时运行
+# 手动触发只编译；推送 v* 标签时还会把成品挂到同名的发布草稿上，由人工检查后发布
 on:
   workflow_dispatch:
   push:
     tags: ['v*']
 
 permissions:
-  contents: read
+  contents: write # 标签触发时把成品挂到发布草稿上
 
 jobs:
   build:
@@ -97,3 +97,22 @@ jobs:
           name: scutclient-gui-windows-x64
           path: dist
           if-no-files-found: error
+
+      - name: Attach to release draft
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $version = (Select-String -Path gui/CMakeLists.txt -Pattern 'project\(scutclient-gui VERSION ([\d.]+)').Matches[0].Groups[1].Value
+          if ($env:TAG -ne "v$version") { throw "tag $env:TAG does not match version $version" }
+          Rename-Item dist scutclient-gui
+          Compress-Archive scutclient-gui scutclient-gui-windows-x64.zip
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE) {
+            gh release create $env:TAG --draft --verify-tag --title $env:TAG --notes ''
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          gh release upload $env:TAG scutclient-gui-windows-x64.zip --clobber
+          exit $LASTEXITCODE
