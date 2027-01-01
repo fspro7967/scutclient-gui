@@ -25,9 +25,13 @@ if(WIN32)
         target_compile_options(scutclient-lite PRIVATE $<$<COMPILE_LANGUAGE:C>:/utf-8 /O1 /Gy /W3>)
         target_link_options(scutclient-lite PRIVATE /MANIFEST:NO /OPT:REF /OPT:ICF) # 清单在 app.rc 里
     else()
+        # 不用 -fdata-sections：MinGW 会因此把全零的数组也写进文件
+        # 用系统 msvcrt 的 printf，而不是静态链接 MinGW 自带的实现
+        target_compile_definitions(scutclient-lite PRIVATE __USE_MINGW_ANSI_STDIO=0)
         target_compile_options(scutclient-lite PRIVATE
-            $<$<COMPILE_LANGUAGE:C>:-Os -Wall -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables>)
-        target_link_options(scutclient-lite PRIVATE -static -s -Wl,--gc-sections)
+            $<$<COMPILE_LANGUAGE:C>:-Os -Wall -ffunction-sections -fno-asynchronous-unwind-tables>)
+        target_link_options(scutclient-lite PRIVATE -static -s -Wl,--gc-sections
+            -Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/scutclient-lite.map)
     endif()
 else()
     # 界面只能在 Windows 上编译；这里只编译与系统无关的部分，用于测试

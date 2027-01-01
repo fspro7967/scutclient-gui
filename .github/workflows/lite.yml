@@ -28,6 +28,7 @@ jobs:
           exe=build-lite/scutclient-lite.exe
           stat -c '%s bytes' "$exe" | tee -a "$GITHUB_STEP_SUMMARY"
           x86_64-w64-mingw32-size -A "$exe"
+          python3 lite/tools/map_sizes.py build-lite/scutclient-lite.map
           x86_64-w64-mingw32-objdump -p "$exe" | sed -n 's/.*DLL Name: //p' | sort | tee imports.txt
           # 不能依赖系统不自带的 DLL
           ! grep -i -E 'libgcc|libwinpthread|libstdc' imports.txt
