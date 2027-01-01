@@ -5,6 +5,7 @@
 char logtime[20];
 FILE *logfile;
 LOGLEVEL cloglev = INF;
+int log_to_file = 1;
 
 const static char *LogLevelText[] =
 		{ "NONE", "ERROR", "INF", "DEBUG", "TRACE" };
@@ -33,6 +34,10 @@ static void settime() {
 static int initlog(LOGTYPE logtype, LOGLEVEL loglevel) {
 	//获取日志时间
 	settime();
+	if (!log_to_file) {
+		printf("[%s][%-5s][%-3s]:[", logtime, LogTypeText[logtype], LogLevelText[loglevel]);
+		return 0;
+	}
 
 	// 判定是否大于指定的大小，进行重命名为备份文件
 	// 轮转失败（如文件属于 root）后不再重试，避免每行日志都失败一次

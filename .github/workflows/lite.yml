@@ -1,0 +1,72 @@
+name: Lite
+
+# 轻量版：在 Ubuntu 上用 MinGW-w64 交叉编译并测试，再到真正的 Windows 上检查界面
+on:
+  workflow_dispatch:
+  push:
+    branches: ['feature/lite-**']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MinGW-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-win32
+      - name: Build
+        run: |
+          cmake -S lite -B build-lite -DCMAKE_TOOLCHAIN_FILE="$PWD/lite/mingw-w64.cmake"
+          cmake --build build-lite --verbose
+      - name: Check size and imports
+        run: |
+          exe=build-lite/scutclient-lite.exe
+          stat -c '%s bytes' "$exe" | tee -a "$GITHUB_STEP_SUMMARY"
+          x86_64-w64-mingw32-size -A "$exe"
+          x86_64-w64-mingw32-objdump -p "$exe" | sed -n 's/.*DLL Name: //p' | sort | tee imports.txt
+          # 不能依赖系统不自带的 DLL
+          ! grep -i -E 'libgcc|libwinpthread|libstdc' imports.txt
+          test "$(stat -c %s "$exe")" -lt 204800
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scutclient-lite
+          path: build-lite/scutclient-lite.exe
+          if-no-files-found: error
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test portable parts
+        run: |
+          # 端到端测试要创建网络命名空间，Ubuntu 24.04 默认禁止普通用户这样做
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          cmake -S lite -B build-test
+          cmake --build build-test
+          ctest --test-dir build-test --output-on-failure -j 2
+
+  windows:
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: scutclient-lite
+          path: bin
+      - name: UI test
+        shell: powershell
+        run: lite/tests/ui_test.ps1 -Exe bin/scutclient-lite.exe -Out shots
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: lite-screenshots
+          path: shots
+          if-no-files-found: ignore

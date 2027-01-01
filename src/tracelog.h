@@ -24,5 +24,6 @@ typedef enum {
 } LOGTYPE;
 
 extern LOGLEVEL cloglev;
+extern int log_to_file; /* 是否同时写日志文件，默认写。轻量版界面自己保存日志，会关掉 */
 int LogWrite(LOGTYPE logtype, LOGLEVEL loglevel, char *format, ...);
 #endif /* LOGC_H_ */
