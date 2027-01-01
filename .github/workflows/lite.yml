@@ -22,7 +22,7 @@ jobs:
       - name: Build
         run: |
           cmake -S lite -B build-lite -DCMAKE_TOOLCHAIN_FILE="$PWD/lite/mingw-w64.cmake"
-          cmake --build build-lite --verbose
+          cmake --build build-lite --verbose --target scutclient-lite scutclient-lite-mock
       - name: Check size and imports
         run: |
           exe=build-lite/scutclient-lite.exe
@@ -37,6 +37,11 @@ jobs:
         with:
           name: scutclient-lite
           path: build-lite/scutclient-lite.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scutclient-lite-mock
+          path: build-lite/scutclient-lite-mock.exe
           if-no-files-found: error
 
   test:
@@ -60,11 +65,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: scutclient-lite
+          pattern: scutclient-lite*
+          merge-multiple: true
           path: bin
       - name: UI test
         shell: powershell
-        run: lite/tests/ui_test.ps1 -Exe bin/scutclient-lite.exe -Out shots
+        run: lite/tests/ui_test.ps1 -Exe bin/scutclient-lite.exe -Mock bin/scutclient-lite-mock.exe -Out shots
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

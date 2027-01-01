@@ -141,15 +141,26 @@ static void update_status(void)
 
 static void draw_status(const DRAWITEMSTRUCT *d)
 {
+    static HFONT dot_font;
     RECT rc = d->rcItem;
+    HGDIOBJ font;
     SIZE dot;
     const int mode = SetBkMode(d->hDC, TRANSPARENT);
     const COLORREF old = SetTextColor(d->hDC, status_color);
     rc.left += 4;
-    // 用字符画圆点，边缘有抗锯齿
+    // 用字符画圆点，边缘有抗锯齿。正文字号的圆点太小，放大一些
+    if (!dot_font) {
+        LOGFONTW lf;
+        GetObjectW(GetCurrentObject(d->hDC, OBJ_FONT), sizeof lf, &lf);
+        lf.lfHeight = lf.lfHeight * 7 / 4;
+        lf.lfWidth = 0;
+        dot_font = CreateFontIndirectW(&lf);
+    }
+    font = SelectObject(d->hDC, dot_font);
     GetTextExtentPoint32W(d->hDC, L"●", 1, &dot);
-    DrawTextW(d->hDC, L"●", 1, &rc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-    rc.left += dot.cx + 4;
+    DrawTextW(d->hDC, L"●", 1, &rc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_NOCLIP);
+    SelectObject(d->hDC, font);
+    rc.left += dot.cx + 2;
     SetTextColor(d->hDC, GetSysColor(COLOR_BTNTEXT));
     DrawTextW(d->hDC, status_text, -1, &rc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
     SetTextColor(d->hDC, old);
@@ -540,7 +551,7 @@ static INT_PTR CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
             layout();
         return TRUE;
     case WM_GETMINMAXINFO: {
-        RECT rc = { 0, 0, 330, 176 };
+        RECT rc = { 0, 0, 360, 176 };
         MapDialogRect(hwnd, &rc);
         AdjustWindowRectEx(&rc, (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE), FALSE, 0);
         ((MINMAXINFO *)lparam)->ptMinTrackSize.x = rc.right - rc.left;

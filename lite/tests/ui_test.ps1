@@ -1,6 +1,6 @@
 ﻿# SPDX-License-Identifier: AGPL-3.0-or-later
 # 在 Windows 上操作真实界面并截图。需要管理员权限和交互桌面。会改动 %APPDATA%\scutclient\scutclient-lite.ini
-param([Parameter(Mandatory)][string]$Exe, [string]$Out = 'shots')
+param([Parameter(Mandatory)][string]$Exe, [string]$Mock, [string]$Out = 'shots')
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Drawing
@@ -51,6 +51,7 @@ $ini = Join-Path $env:APPDATA 'scutclient\scutclient-lite.ini'
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 $Exe = (Resolve-Path $Exe).Path
+if ($Mock) { $Mock = (Resolve-Path $Mock).Path }
 $script:failed = 0
 
 function Check($name, $ok) {
@@ -61,8 +62,8 @@ function WaitFor([scriptblock]$cond, $secs = 10) {
     while ((Get-Date) -lt $end) { if (& $cond) { return $true }; Start-Sleep -Milliseconds 200 }
     return $false
 }
-function Start-App {
-    $script:proc = Start-Process $Exe -PassThru
+function Start-App($path = $Exe) {
+    $script:proc = Start-Process $path -PassThru
     if (-not (WaitFor { $script:proc.Refresh(); $script:proc.MainWindowHandle -ne 0 })) { throw 'no window' }
     $script:main = $script:proc.MainWindowHandle
     Start-Sleep -Milliseconds 300
@@ -172,5 +173,51 @@ Click Remember
 Check 'password removed from file' ((Get-Content $ini -Raw) -notmatch '(?m)^Password=')
 [void][Win]::PostMessage($script:main, 0x0010, 0, 0)
 Check 'closes again' ($script:proc.WaitForExit(8000))
+
+# 模拟后端：学号决定它的表现，见 mock_backend.c
+function Log { [Win]::Text((Ctl Log)) }
+function Connect-As($user) { SetText User $user; SetText Password 'x'; Click Connect }
+if ($Mock) {
+    '-- mock: online'
+    Start-App $Mock
+    Connect-As 'online'
+    Check 'goes online' (WaitFor { (Log) -match '已上线' } 10)
+    Shot 'mock-online-checking'
+    Check 'reports the internet' (WaitFor { (Log) -match '外网正常|外网不通' } 45)
+    Start-Sleep -Milliseconds 1500
+    Shot 'mock-online-result'
+    (Log) -split "`r`n" | Select-String 'GUI'
+    Check 'ping result does not drop the connection' ((Log) -notmatch '重试')
+    Click Disconnect
+    Check 'logs off' (WaitFor { (Log) -match '已断开' } 10)
+
+    '-- mock: dropped right after login'
+    Connect-As 'drop'
+    Check 'retries after a drop' (WaitFor { (Log) -match '连接中断，将于' } 20)
+    Shot 'mock-dropped'
+    '-- mock: 连接 while waiting, with a mistake, then corrected'
+    SetText Server '1.2.3'; Click Connect
+    Check 'mistake is rejected' ((Dismiss) -match '认证服务器')
+    SetText Server '202.38.210.131'
+
+    '-- mock: wrong password'
+    Connect-As 'badpass'
+    Check 'stops on a wrong password' (WaitFor { (Log) -match '学号或密码错误，已停止重试' } 10)
+    Check 'can connect again' ([Win]::IsWindowEnabled((Ctl Connect)) -and -not [Win]::IsWindowEnabled((Ctl Disconnect)))
+    Page 0; Shot 'mock-badpass'
+    '-- mock: longest reason'
+    Connect-As 'arrears'
+    Check 'keeps retrying' (WaitFor { (Log) -match '账号可能已欠费或过期，将于' } 10)
+    Start-Sleep -Milliseconds 300
+    Shot 'mock-arrears'
+
+    '-- mock: UI killed, backend must log off by itself'
+    Connect-As 'online'
+    Check 'online again' (WaitFor { ([regex]::Matches((Log), '已上线')).Count -ge 3 } 10)
+    $backend = Get-Process scutclient-lite-mock | Where-Object Id -ne $script:proc.Id
+    Check 'one backend process' (@($backend).Count -eq 1)
+    Stop-Process -Id $script:proc.Id -Force
+    Check 'backend exits' ($backend.WaitForExit(8000))
+}
 "$script:failed failed"
 exit [int]($script:failed -gt 0)
