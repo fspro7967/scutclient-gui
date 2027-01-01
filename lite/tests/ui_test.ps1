@@ -3,7 +3,7 @@
 param([Parameter(Mandatory)][string]$Exe, [string]$Out = 'shots')
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+Add-Type -AssemblyName System.Drawing
 Add-Type -ReferencedAssemblies System.Drawing @'
 using System; using System.Drawing; using System.Runtime.InteropServices; using System.Text;
 public static class Win {
@@ -24,6 +24,7 @@ public static class Win {
     public delegate bool EnumProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr h, EnumProc p, IntPtr l);
     [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr h);
     public static IntPtr Find(IntPtr root, int id) {
         IntPtr found = IntPtr.Zero;
         EnumChildWindows(root, (h, l) => { if (GetDlgCtrlID(h) != id) return true; found = h; return false; }, IntPtr.Zero);
@@ -69,12 +70,11 @@ function Start-App {
 function Ctl($name) { [Win]::Find($script:main, $IDs[$name]) }
 function SetText($name, $text) { [void][Win]::SendText((Ctl $name), 0x000C, 0, $text) }
 function Click($name) { [void][Win]::PostMessage((Ctl $name), 0x00F5, 0, 0); Start-Sleep -Milliseconds 400 }
+# 与用户用键盘操作一样：Home 回到第一页，再按右方向键
 function Page($i) {
-    $root = [Windows.Automation.AutomationElement]::FromHandle($script:main)
-    $cond = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::TabItem)
-    $tab = $root.FindAll([Windows.Automation.TreeScope]::Descendants, $cond)[$i]
-    $tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Start-Sleep -Milliseconds 300
+    $tab = Ctl Tab
+    foreach ($key in @(0x24) + @(0x27) * $i) { [void][Win]::PostMessage($tab, 0x0100, $key, 0) }
+    Start-Sleep -Milliseconds 400
 }
 function Shot($name) { [Win]::Shot($script:main, (Join-Path $Out "$name.png")) }
 # 关闭提示框并返回其中的文字
@@ -138,8 +138,7 @@ $info = [Win]::Text((Ctl Log))
 # CB_SETCURSEL 不发通知，补发 CBN_SELCHANGE
 $level = Ctl Level
 [void][Win]::SendMessage($level, 0x014E, 3, 0)
-$page = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent([Windows.Automation.AutomationElement]::FromHandle($level)).Current.NativeWindowHandle
-[void][Win]::SendMessage($page, 0x0111, (0x10000 -bor 240), $level)
+[void][Win]::SendMessage([Win]::GetParent($level), 0x0111, (0x10000 -bor 240), $level)
 Start-Sleep -Milliseconds 300
 $trace = [Win]::Text((Ctl Log))
 Shot '3-log-trace'

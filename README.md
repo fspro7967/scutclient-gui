@@ -9,6 +9,7 @@ Qt 6 / QML 图形界面，并去掉了 OpenWrt 打包相关内容，专注于桌
 - `src/`：C 编写的认证后端 `scutclient`（802.1X + Dr.com UDP 心跳），可单独在命令行使用。
 - `gui/`：图形前端 `scutclient-gui`，把后端作为子进程启动并解析其日志驱动界面；支持托盘、日志查看、
   自动识别网卡、断线自动重连。Linux 版默认把后端内嵌进单个可执行文件。详见 [gui/README.md](gui/README.md)。
+- `lite/`：Windows 轻量版 `scutclient-lite`，纯 Win32 写成的单个小体积 exe，不需要 Qt。详见 [lite/README.md](lite/README.md)。
 
 # 起因
 

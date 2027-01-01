@@ -28,6 +28,8 @@ if(WIN32)
         # 不用 -fdata-sections：MinGW 会因此把全零的数组也写进文件
         # 用系统 msvcrt 的 printf，而不是静态链接 MinGW 自带的实现
         target_compile_definitions(scutclient-lite PRIVATE __USE_MINGW_ANSI_STDIO=0)
+        # msvcrt 把 %hhx 当作 %hx，用于 uint8_t 时结果相同，但编译器会警告
+        set_source_files_properties(${CORE}/functions.c PROPERTIES COMPILE_OPTIONS "-Wno-format;-Wno-format-extra-args")
         target_compile_options(scutclient-lite PRIVATE
             $<$<COMPILE_LANGUAGE:C>:-Os -Wall -ffunction-sections -fno-asynchronous-unwind-tables>)
         target_link_options(scutclient-lite PRIVATE -static -s -Wl,--gc-sections
