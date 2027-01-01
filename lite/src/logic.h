@@ -72,12 +72,13 @@ typedef enum { REACH_PENDING, REACH_OK, REACH_FAIL } Reach;
 typedef enum {
     ACT_NONE,
     ACT_START, // 启动后端，网卡取候选列表的第 candidate 个（为 0 时重新枚举）
-    ACT_STOP,  // 要求后端下线
+    ACT_STOP,  // 要求后端下线，它没有及时退出时强制结束
 } Action;
 
 #define RETRY_FAST 60         // 断线一小时内的重试间隔（秒）
 #define RETRY_SLOW 1800       // 之后的重试间隔
 #define RETRY_FAST_SPAN 3600
+#define ALIVE_LIMIT 60        // 后端这么久没有完成心跳就当作断线。启动驱动和认证最多约 30 秒，心跳约 14 秒一次
 #define STABLE_SECS 60        // 在线满这么久后断线，才立即重试一次，避免反复掉线时不停重拨
 
 typedef struct {
@@ -90,17 +91,20 @@ typedef struct {
     int stopping;         // 已要求后端下线
     int authed;           // 本次 802.1X 已成功
     int got_switch;       // 本次收到过交换机响应
+    int timed_out;        // 后端卡住，已要求它退出
     int candidate;
     int candidates;
+    Why first_why;        // 第一块（最可能的）网卡失败的原因
     char ip[16];          // 空表示未知
     long long online_at;  // 上线时间，0 表示不在线
     long long outage_at;  // 这次断线的开始时间，0 表示没有
-    long long attempt_at; // 最近一次尝试的开始时间
+    long long attempt_at; // 最近一次尝试的开始时间，换网卡时不变
+    long long alive_at;   // 最近一次心跳，或后端启动的时间
     long long retry_at;
     int retry_interval;
 } Session;
 
-// now 均为秒，取系统时间（睡眠期间也会走）
+// now 均为秒，取不受校时影响、睡眠期间也会走的时钟
 void session_init(Session *s);
 Action session_connect(Session *s, long long now);
 Action session_disconnect(Session *s);
@@ -111,6 +115,7 @@ Action session_start_failed(Session *s, Why why, long long now);
 void session_event(Session *s, const LogEvent *ev, long long now);
 Action session_exited(Session *s, long long now);
 void session_ping(Session *s, int ok);
+// 每秒调用一次。返回 ACT_STOP 时会话仍要保持在线，后端退出后照常重试
 Action session_tick(Session *s, long long now);
 // 从睡眠中唤醒：重新按每分钟一次开始重试
 void session_resumed(Session *s, long long now);

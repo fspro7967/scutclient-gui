@@ -31,9 +31,10 @@ static UINT ping_tag; // 丢弃上一次在线期间发出的 ping 的结果
 static WCHAR status_text[96];
 static COLORREF status_color;
 
+// 不用系统时间：上线后校时会使在线时间出错。睡眠期间也会走
 static long long now_secs(void)
 {
-    return (long long)time(NULL);
+    return (long long)(GetTickCount64() / 1000);
 }
 
 static HWND item(int page, int id)
@@ -180,7 +181,7 @@ static void perform(Action action);
 
 static void log_waiting(void)
 {
-    const time_t at = (time_t)session.retry_at;
+    const time_t at = time(NULL) + (time_t)(session.retry_at - now_secs());
     const struct tm *t = localtime(&at);
     if (session.state == ST_WAITING && t)
         logview_add(LV_INFO, L"%ls，将于 %02d:%02d:%02d 重试", why_text(session.why), t->tm_hour, t->tm_min,
@@ -230,7 +231,7 @@ static void on_line(const char *line)
     logview_add_raw(line, ev.level);
     session_event(&session, &ev, now_secs());
 
-    if (session.got_switch && strcmp(config.iface, params.iface) != 0) {
+    if (session.got_switch && !session.stopping && strcmp(config.iface, params.iface) != 0) {
         snprintf(config.iface, sizeof config.iface, "%s", params.iface); // 下次优先
         config_save_iface(config.iface);
     }
@@ -255,7 +256,7 @@ static void on_exit_code(DWORD code)
     else if (session.state == ST_IDLE)
         logview_add(LV_INFO, L"已断开");
     else if (session.why == WHY_ERROR)
-        logview_add(LV_ERROR, L"后端意外退出，退出码 %lu", code);
+        logview_add(LV_ERROR, L"连接失败，后端退出码 %lu", code);
     log_waiting();
     perform(action);
     update_ui();
@@ -326,41 +327,49 @@ static int reject(int page, int id, const WCHAR *text)
     return 0;
 }
 
-// 转成后端使用的编码，放不下或无法表示时返回 0
-static int to_ansi(const WCHAR *text, char *out, int cap)
+// 转成 GBK，放不下或无法表示时返回 0。固定用 936：服务器按 GBK 处理，与系统语言无关
+static int to_gbk(const WCHAR *text, char *out, int cap)
 {
     BOOL lossy = FALSE;
-    const int n = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, text, -1, out, cap, NULL, &lossy);
+    const int n = WideCharToMultiByte(936, WC_NO_BEST_FIT_CHARS, text, -1, out, cap, NULL, &lossy);
     return n > 0 && !lossy;
 }
 
-static int prepare(void)
+// 检查设置并填入 *p，有问题时提示并返回 0
+static int prepare(BackendParams *p)
 {
-    memset(&params, 0, sizeof params);
-    memcpy(params.magic, BACKEND_MAGIC, sizeof params.magic);
+    memset(p, 0, sizeof *p);
+    memcpy(p->magic, BACKEND_MAGIC, sizeof p->magic);
     if (!config.username[0])
         return reject(PAGE_ACCOUNT, IDC_USERNAME, L"请填写学号。");
-    if (!to_ansi(config.username, params.username, sizeof params.username))
+    if (!to_gbk(config.username, p->username, sizeof p->username))
         return reject(PAGE_ACCOUNT, IDC_USERNAME, L"学号过长或含有无法识别的字符。");
     if (!config.password[0])
         return reject(PAGE_ACCOUNT, IDC_PASSWORD, L"请填写密码。");
-    if (!to_ansi(config.password, params.password, sizeof params.password))
+    if (!to_gbk(config.password, p->password, sizeof p->password))
         return reject(PAGE_ACCOUNT, IDC_PASSWORD, L"密码过长或含有无法识别的字符。");
-    if (!to_ansi(config.server, params.server, sizeof params.server) || !parse_ipv4(params.server, NULL))
+    if (!to_gbk(config.server, p->server, sizeof p->server) || !parse_ipv4(p->server, NULL))
         return reject(PAGE_NETWORK, IDC_SERVER, L"认证服务器不是有效的 IPv4 地址。");
-    if (!to_ansi(config.dns, params.dns, sizeof params.dns) || !parse_ipv4(params.dns, NULL))
+    if (!to_gbk(config.dns, p->dns, sizeof p->dns) || !parse_ipv4(p->dns, NULL))
         return reject(PAGE_NETWORK, IDC_DNS, L"DNS 不是有效的 IPv4 地址。");
-    if (!config.hostname[0] || !to_ansi(config.hostname, params.hostname, sizeof params.hostname))
+    if (!config.hostname[0] || !to_gbk(config.hostname, p->hostname, sizeof p->hostname))
         return reject(PAGE_NETWORK, IDC_HOSTNAME, L"主机名为空、过长或含有无法识别的字符。");
     return 1;
 }
 
 static void on_connect(void)
 {
+    BackendParams checked;
+    int ok;
     if (session.want && session.state != ST_WAITING)
         return;
     save();
-    if (!prepare())
+    // 通过检查之后才替换：等待重试时，自动重连还要用原来的设置
+    ok = prepare(&checked);
+    if (ok)
+        params = checked;
+    SecureZeroMemory(&checked, sizeof checked);
+    if (!ok)
         return;
     wcscpy(active_user, config.username);
     perform(session_connect(&session, now_secs()));
@@ -538,6 +547,8 @@ static INT_PTR CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
         ((MINMAXINFO *)lparam)->ptMinTrackSize.y = rc.bottom - rc.top;
         return TRUE;
     }
+    case WM_COMMAND: // 在标签页的按钮上按回车，IsDialogMessage 会发到这里
+        return page_proc(hwnd, msg, wparam, lparam);
     case WM_NOTIFY:
         if (((const NMHDR *)lparam)->idFrom == IDC_TAB && ((const NMHDR *)lparam)->code == TCN_SELCHANGE)
             select_page(TabCtrl_GetCurSel(tabs));
@@ -548,7 +559,10 @@ static INT_PTR CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
         return TRUE;
     case WM_TIMER:
         if (wparam == TIMER_TICK) {
-            perform(session_tick(&session, now_secs()));
+            const Action action = session_tick(&session, now_secs());
+            if (action == ACT_STOP)
+                logview_add(LV_ERROR, L"超过 %d 秒没有心跳，正在重新连接", ALIVE_LIMIT);
+            perform(action);
             update_ui();
         } else if (wparam == TIMER_PING) {
             KillTimer(hwnd, TIMER_PING); // 收到结果后再定下一次

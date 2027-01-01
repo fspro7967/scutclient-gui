@@ -188,8 +188,9 @@ void session_started(Session *s, int candidates, long long now)
 {
     s->running = 1;
     s->stopping = 0;
+    s->timed_out = 0;
     s->candidates = candidates;
-    s->attempt_at = now;
+    s->alive_at = now;
     s->why = WHY_NONE;
 }
 
@@ -225,7 +226,7 @@ Action session_start_failed(Session *s, Why why, long long now)
 
 void session_event(Session *s, const LogEvent *ev, long long now)
 {
-    if (!s->running || s->stopping)
+    if (!s->running || s->stopping || s->timed_out)
         return;
     switch (ev->kind) {
     case EV_NONE:
@@ -244,6 +245,7 @@ void session_event(Session *s, const LogEvent *ev, long long now)
         s->why = WHY_NONE;
         break;
     case EV_HEARTBEAT:
+        s->alive_at = now;
         if (s->authed && s->state == ST_CONNECTING) {
             s->state = ST_ONLINE;
             s->online_at = now;
@@ -255,7 +257,7 @@ void session_event(Session *s, const LogEvent *ev, long long now)
     case EV_DROP:
         // 认证失败时服务器也会接着发 Failure，保留更具体的原因
         if (s->why == WHY_NONE)
-            s->why = WHY_DROPPED;
+            s->why = s->authed ? WHY_DROPPED : WHY_REJECTED;
         break;
     case EV_NO_RESPONSE:
         s->why = WHY_NO_RESPONSE;
@@ -289,7 +291,8 @@ Action session_exited(Session *s, long long now)
     }
     leave_online(s);
     s->ip[0] = 0;
-    if (s->why == WHY_NONE)
+    // 在线时的收发错误多是拔网线、网卡重置引起的，也可能是很久以前的无关错误
+    if (s->why == WHY_NONE || (was_online && s->why == WHY_ERROR))
         s->why = was_online ? WHY_DROPPED : WHY_ERROR;
     if (is_fatal(s->why)) {
         s->want = 0;
@@ -302,11 +305,15 @@ Action session_exited(Session *s, long long now)
     if (!s->got_switch && s->candidate + 1 < s->candidates) {
         long long attempt = s->attempt_at;
         int next = s->candidate + 1;
+        if (s->candidate == 0)
+            s->first_why = s->why;
         begin(s, now); // 同一次尝试里接着试下一块网卡
         s->attempt_at = attempt;
         s->candidate = next;
         return ACT_START;
     }
+    if (!s->got_switch && s->candidate > 0)
+        s->why = s->first_why; // 都没有响应，最可能的那块网卡的原因才有参考价值
     schedule(s, stable, now);
     return ACT_NONE;
 }
@@ -331,6 +338,12 @@ int session_ping_delay(const Session *s)
 
 Action session_tick(Session *s, long long now)
 {
+    // 有些报文丢失后后端会一直等下去，既不心跳也不退出
+    if (s->running && !s->stopping && !s->timed_out && now - s->alive_at > ALIVE_LIMIT) {
+        s->timed_out = 1;
+        s->why = s->online_at ? WHY_DROPPED : WHY_NO_RESPONSE;
+        return ACT_STOP;
+    }
     if (s->state != ST_WAITING)
         return ACT_NONE;
     // 系统时间被往回调时不能无限等下去
@@ -341,6 +354,7 @@ Action session_tick(Session *s, long long now)
 
 void session_resumed(Session *s, long long now)
 {
+    s->alive_at = now;
     if (s->state != ST_WAITING)
         return;
     s->outage_at = now;

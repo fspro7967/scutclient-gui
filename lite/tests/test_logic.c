@@ -147,6 +147,71 @@ static void test_retry(void)
     CHECK(next_attempt(&s, t + 505, 3600) == t + 561);
 }
 
+// 后端卡住：不退出，也不再心跳
+static void test_watchdog(void)
+{
+    Session s;
+    long long t;
+
+    session_init(&s);
+    session_connect(&s, 0);
+    session_started(&s, 1, 0);
+    feed(&s, "INF", "Received the first request.", 3);
+    feed(&s, "INF", "Server: Request Identity.", 3);
+    for (t = 3; t <= 60; t++)
+        CHECK(session_tick(&s, t) == ACT_NONE);
+    CHECK(session_tick(&s, 61) == ACT_STOP);
+    CHECK(session_tick(&s, 62) == ACT_NONE); // 只要求一次
+    feed(&s, "ERROR", "Logoff: select socket failed: x", 62);
+    CHECK(session_exited(&s, 63) == ACT_NONE);
+    CHECK(s.state == ST_WAITING && s.why == WHY_NO_RESPONSE && s.want);
+    t = next_attempt(&s, 63, 100);
+    CHECK(t == 68);
+
+    go_online(&s, t);
+    for (; t < 1000; t++) {
+        CHECK(session_tick(&s, t) == ACT_NONE);
+        if (t % 14 == 0)
+            feed(&s, "INF", "Server: MISC_HEART_BEAT_04. Waiting next heart beat cycle.", t);
+    }
+    while (session_tick(&s, t) == ACT_NONE && t < 2000)
+        t++;
+    CHECK(t > 1040 && t < 1060);
+    CHECK(session_exited(&s, t + 1) == ACT_NONE);
+    CHECK(s.why == WHY_DROPPED && next_attempt(&s, t + 1, 10) == t + 2);
+
+    // 卡住期间用户点“断开”
+    session_started(&s, 1, 2000);
+    CHECK(session_tick(&s, 2100) == ACT_STOP);
+    CHECK(session_disconnect(&s) == ACT_STOP);
+    CHECK(session_exited(&s, 2101) == ACT_NONE && s.state == ST_IDLE);
+
+    // 刚从睡眠中醒来，给它时间恢复
+    session_connect(&s, 3000);
+    go_online(&s, 3000);
+    session_resumed(&s, 9000);
+    CHECK(session_tick(&s, 9000) == ACT_NONE && s.state == ST_ONLINE);
+}
+
+static void test_reasons(void)
+{
+    Session s;
+    session_init(&s);
+    session_connect(&s, 0);
+    session_started(&s, 1, 0);
+    feed(&s, "INF", "Received the first request.", 0);
+    feed(&s, "INF", "Server: Notification: unknown text", 1);
+    feed(&s, "ERROR", "Server: Failure.", 1); // 还没上线，不能说是“连接中断”
+    session_exited(&s, 2);
+    CHECK(s.why == WHY_REJECTED && s.state == ST_WAITING);
+
+    session_connect(&s, 10);
+    go_online(&s, 10);
+    feed(&s, "ERROR", "auth_UDP_Sender error: Network is unreachable", 500); // 拔网线
+    session_exited(&s, 501);
+    CHECK(s.why == WHY_DROPPED);
+}
+
 static void test_flapping(void)
 {
     Session s;
@@ -225,11 +290,22 @@ static void test_candidates(void)
     session_started(&s, 2, 8);
     feed(&s, "ERROR", "Error! No Response", 16);
     CHECK(session_exited(&s, 16) == ACT_NONE && s.candidate == 0 && s.state == ST_WAITING);
+    CHECK(s.retry_at == 60); // 从第一块网卡开始时算起
     // 有交换机响应就不再换网卡
     CHECK(session_connect(&s, 20) == ACT_START);
     session_started(&s, 2, 20);
     feed(&s, "INF", "Received the first request.", 21);
     CHECK(session_exited(&s, 22) == ACT_NONE);
+
+    // 显示最可能的那块网卡的原因
+    session_connect(&s, 30);
+    session_started(&s, 2, 30);
+    feed(&s, "ERROR", "Bind UDP socket to IP failed: Address already in use", 31);
+    CHECK(session_exited(&s, 32) == ACT_START);
+    session_started(&s, 2, 32);
+    feed(&s, "ERROR", "Error! No Response", 40);
+    session_exited(&s, 40);
+    CHECK(s.why == WHY_PORT_BUSY);
 }
 
 static void test_clock(void)
@@ -275,6 +351,8 @@ int main(void)
     test_parse();
     test_online();
     test_retry();
+    test_watchdog();
+    test_reasons();
     test_flapping();
     test_fatal();
     test_manual();

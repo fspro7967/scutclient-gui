@@ -7,7 +7,7 @@
 
 #define BACKEND_MAGIC "SCUTLT1"
 
-// 字符串均以 0 结尾，按系统 ANSI 代码页编码（与命令行版收到的参数一致）
+// 字符串均以 0 结尾，GBK 编码（与命令行版在中文 Windows 上收到的参数一致）
 typedef struct {
     char magic[8];
     char username[33];  // Dr.com 报文里最多 32 字节

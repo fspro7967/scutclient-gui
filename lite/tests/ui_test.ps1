@@ -76,6 +76,13 @@ function Page($i) {
     foreach ($key in @(0x24) + @(0x27) * $i) { [void][Win]::PostMessage($tab, 0x0100, $key, 0) }
     Start-Sleep -Milliseconds 400
 }
+function SetLevel($i) {
+    $level = Ctl Level
+    [void][Win]::SendMessage($level, 0x014E, $i, 0) # CB_SETCURSEL 不发通知，补发 CBN_SELCHANGE
+    [void][Win]::SendMessage([Win]::GetParent($level), 0x0111, (0x10000 -bor 240), $level)
+    Start-Sleep -Milliseconds 300
+    return [Win]::Text((Ctl Log))
+}
 function Shot($name) { [Win]::Shot($script:main, (Join-Path $Out "$name.png")) }
 # 关闭提示框并返回其中的文字
 function Dismiss {
@@ -105,7 +112,7 @@ Check 'asks for username' ((Dismiss) -match '学号')
 SetText User '202130001234'
 Click Connect
 Check 'asks for password' ((Dismiss) -match '密码')
-SetText Password 'p@ss word x' # 不能用中文：云端的英文系统无法编码，会被程序拒绝
+SetText Password 'p@ss 密码 x'
 SetText Server '1.2.3'
 Click Connect
 Check 'rejects bad server' ((Dismiss) -match '认证服务器')
@@ -134,20 +141,19 @@ Check 'retry scheduled' (WaitFor { [Win]::Text((Ctl Log)) -match '将于 \d\d:\d
 Start-Sleep -Milliseconds 500
 Shot '0-waiting'
 Page 3; Shot '3-log-info'
-$info = [Win]::Text((Ctl Log))
-# CB_SETCURSEL 不发通知，补发 CBN_SELCHANGE
-$level = Ctl Level
-[void][Win]::SendMessage($level, 0x014E, 3, 0)
-[void][Win]::SendMessage([Win]::GetParent($level), 0x0111, (0x10000 -bor 240), $level)
-Start-Sleep -Milliseconds 300
-$trace = [Win]::Text((Ctl Log))
+Check 'error level hides info lines' ((SetLevel 0) -notmatch '\]\[INF')
+Check 'info level brings them back' ((SetLevel 1) -match '\]\[INF')
+$trace = SetLevel 3
 Shot '3-log-trace'
 'log:'; $trace
-Check 'more lines at trace level' ($trace.Length -ge $info.Length)
+Check 'a backend was started' ($trace -match '使用网卡')
+Check 'trace level shows packets' ($trace -match '\]\[TRACE\]')
 Check 'password not in log' ($trace -notmatch 'p@ss')
 Page 0
-Click Disconnect
-Check 'disconnects' (WaitFor { -not [Win]::IsWindowEnabled((Ctl Disconnect)) } 12)
+# 焦点在按钮上时按回车
+[void][Win]::SendMessage([Win]::GetParent((Ctl Disconnect)), 0x0028, (Ctl Disconnect), 1)
+[void][Win]::PostMessage((Ctl Disconnect), 0x0100, 0x0D, 0)
+Check 'Enter on the button disconnects' (WaitFor { -not [Win]::IsWindowEnabled((Ctl Disconnect)) } 12)
 
 '-- connect, then close while the backend runs'
 Click Connect
