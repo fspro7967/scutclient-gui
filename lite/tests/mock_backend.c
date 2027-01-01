@@ -69,7 +69,8 @@ int backend_main(void)
     say("8021X", "INF", "Server: Success.");
     pause_ms(stop, 500);
     say("DRCOM", "INF", beat);
-    say("DRCOM", "INF", "Server: Server Information: \xBB\xB6\xD3\xAD"); // GBK：欢迎
+    say("DRCOM", "INF", "Server: Server Information: GBK \xBB\xB6\xD3\xAD"); // 欢迎
+    say("DRCOM", "INF", "Server: Server Information: UTF-8 \xE6\xAC\xA2\xE8\xBF\x8E");
     if (strcmp(p.username, "drop") == 0) {
         pause_ms(stop, 3000);
         say("DRCOM", "ERROR", "Client: No response to last heartbeat.");

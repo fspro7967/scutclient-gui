@@ -145,13 +145,16 @@ void logview_set_level(int level)
 
 void logview_add_raw(const char *line, int level)
 {
-    // 服务器推送的文字固定是 GBK，与系统语言无关
-    const int n = MultiByteToWideChar(936, 0, line, -1, NULL, 0);
-    WCHAR *text = n > 0 ? malloc((size_t)(n + 2) * sizeof *text) : NULL;
-    int i;
+    // 服务器推送的文字可能是 UTF-8 或 GBK，与系统语言无关
+    UINT page = CP_UTF8;
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, line, -1, NULL, 0), i;
+    WCHAR *text;
+    if (n <= 0)
+        n = MultiByteToWideChar(page = 936, 0, line, -1, NULL, 0);
+    text = n > 0 ? malloc((size_t)(n + 2) * sizeof *text) : NULL;
     if (!text)
         return;
-    MultiByteToWideChar(936, 0, line, -1, text, n);
+    MultiByteToWideChar(page, 0, line, -1, text, n);
     for (i = 0; i < n - 1; i++) {
         if (text[i] < L' ' && text[i] != L'\t')
             text[i] = L' ';

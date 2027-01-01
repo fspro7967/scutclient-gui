@@ -183,6 +183,7 @@ if ($Mock) {
     Connect-As 'online'
     Check 'goes online' (WaitFor { (Log) -match '已上线' } 10)
     Shot 'mock-online-checking'
+    Check 'decodes GBK and UTF-8 text' ((WaitFor { (Log) -match 'UTF-8 欢迎' } 5) -and ((Log) -match 'GBK 欢迎'))
     Check 'reports the internet' (WaitFor { (Log) -match '外网正常|外网不通' } 45)
     Start-Sleep -Milliseconds 1500
     Shot 'mock-online-result'
