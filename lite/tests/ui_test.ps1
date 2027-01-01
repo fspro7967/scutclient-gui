@@ -105,7 +105,7 @@ Check 'asks for username' ((Dismiss) -match '学号')
 SetText User '202130001234'
 Click Connect
 Check 'asks for password' ((Dismiss) -match '密码')
-SetText Password 'p@ss 密码 x'
+SetText Password 'p@ss word x' # 不能用中文：云端的英文系统无法编码，会被程序拒绝
 SetText Server '1.2.3'
 Click Connect
 Check 'rejects bad server' ((Dismiss) -match '认证服务器')
@@ -154,6 +154,7 @@ Click Connect
 [void][Win]::PostMessage($script:main, 0x0010, 0, 0)
 $box = [IntPtr]::Zero
 Check 'asks before closing' (WaitFor { $script:box = [Win]::FindWindow('#32770', 'scutclient 轻量版'); $script:box -ne 0 } 5)
+Check 'the question is about closing' ([Win]::Text([Win]::GetDlgItem($script:box, 0xFFFF)) -match '关闭程序会断开')
 [void][Win]::PostMessage($script:box, 0x0111, 6, 0)
 Check 'closes after confirming' ($script:proc.WaitForExit(10000))
 Check 'no backend left behind' (WaitFor { -not (Get-Process scutclient-lite -ErrorAction SilentlyContinue) } 10)
