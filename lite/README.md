@@ -3,6 +3,8 @@
 纯 Win32 写成的小体积客户端，只有一个 exe，只依赖系统自带的 DLL。支持 64 位 Windows 10 / 11。
 协议部分与 [Qt 版](../gui/README.md)共用 `src/`，界面和重连逻辑是独立的。
 
+从 [Releases](https://github.com/fspro7967/scutclient-gui/releases/latest) 下载 `scutclient-lite.exe` 直接运行即可。
+
 每次启动都会弹出 UAC 窗口：收发认证报文用的是系统自带的 Ndisuio 驱动，它只对管理员开放。
 请先退出官方 Dr.com 客户端和 Qt 版，它们会争用网卡和 UDP 61440 端口。
 
